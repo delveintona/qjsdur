@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>한·영·중 동시통역</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #272b36; --text: #e8eaf0; --muted: #8b91a1;
+    --accent: #5b9dff; --live: #f5b84b; --danger: #ff5d5d;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Noto Sans KR", "Noto Sans SC", sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .grow { flex: 1; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button {
+    background: transparent; color: var(--muted); border: 0; padding: 8px 14px; font-size: 14px; cursor: pointer;
+  }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #07111f; font-weight: 650; }
+  label.sel { font-size: 13px; color: var(--muted); display: inline-flex; gap: 8px; align-items: center; }
+  select {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 10px; font-size: 13px;
+  }
+  #mic {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--accent); color: #07111f; border: 0; border-radius: 999px;
+    padding: 10px 20px; font-size: 15px; font-weight: 650; cursor: pointer;
+  }
+  #mic.on { background: var(--danger); color: #fff; }
+  #mic .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+  #mic.on .dot { animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .25; } }
+  #notice { display: none; padding: 9px 20px; font-size: 13px; background: #2a1d1d; color: #ffb3b3; border-bottom: 1px solid var(--line); }
+  main {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line);
+  }
+  .panel { background: var(--bg); display: flex; flex-direction: column; min-height: 0; }
+  .panel h2 {
+    margin: 0; padding: 12px 18px; font-size: 13px; font-weight: 600; color: var(--muted);
+    display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .panel.src h2 { color: var(--accent); }
+  .badge { font-size: 11px; border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; display: none; }
+  .panel.src .badge { display: inline-block; }
+  .lines { flex: 1; overflow-y: auto; padding: 14px 18px 40px; }
+  .line { font-size: 21px; line-height: 1.5; margin: 0 0 14px; color: var(--text); word-break: break-word; }
+  .line.live { color: var(--live); }
+  .line.pending { color: var(--muted); }
+  .line.other { opacity: .55; }
+  .empty { color: var(--muted); font-size: 14px; padding-top: 8px; }
+  footer { border-top: 1px solid var(--line); padding: 10px 20px; display: flex; gap: 10px; background: var(--panel); }
+  footer input {
+    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font-size: 15px;
+  }
+  footer button {
+    background: transparent; color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 0 16px; font-size: 14px; cursor: pointer;
+  }
+  @media (max-width: 800px) {
+    main { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
+    .line { font-size: 18px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🌐 한·영·중 동시통역</h1>
+  <div class="seg" role="group" aria-label="말하는 언어" id="srcSeg">
+    <button data-lang="ko" aria-pressed="true">한국어로 말하기</button>
+    <button data-lang="en" aria-pressed="false">Speak English</button>
+    <button data-lang="zh" aria-pressed="false">说中文</button>
+  </div>
+  <button id="mic" type="button"><span class="dot"></span><span id="micLabel">통역 시작</span></button>
+  <div class="grow"></div>
+  <label class="sel">음성 출력
+    <select id="tts">
+      <option value="">끔</option>
+      <option value="ko">한국어</option>
+      <option value="en">English</option>
+      <option value="zh">中文</option>
+    </select>
+  </label>
+  <button id="clear" class="seg" style="background:transparent;color:var(--muted);padding:8px 14px;cursor:pointer;font-size:13px" type="button">기록 지우기</button>
+</header>
+<div id="notice"></div>
+
+<main>
+  <section class="panel" data-lang="ko"><h2>한국어 <span class="badge">원문</span></h2><div class="lines"></div></section>
+  <section class="panel" data-lang="en"><h2>English <span class="badge">원문</span></h2><div class="lines"></div></section>
+  <section class="panel" data-lang="zh"><h2>中文 <span class="badge">原文</span></h2><div class="lines"></div></section>
+</main>
+
+<footer>
+  <input id="typed" type="text" placeholder="마이크 대신 직접 입력해도 통역됩니다 (Enter)" autocomplete="off">
+  <button id="send" type="button">보내기</button>
+</footer>
+
+<script>
+(() => {
+  const LANGS = {
+    ko: { code: 'ko-KR', speak: 'ko-KR', hint: '말씀해 주세요…' },
+    en: { code: 'en-US', speak: 'en-US', hint: 'Speak now…' },
+    zh: { code: 'zh-CN', speak: 'zh-CN', hint: '请说话…' },
+  };
+  const $ = (s, r = document) => r.querySelector(s);
+  const panels = Object.fromEntries([...document.querySelectorAll('.panel')].map((p) => [p.dataset.lang, p]));
+  const noticeEl = $('#notice');
+
+  let source = localStorage.getItem('src') || 'ko';
+  let listening = false;
+  let rec = null;
+  let segments = [];           // { id, src, text:{ko,en,zh}, final, req, applied }
+  let current = null;          // 진행 중(미확정) 구간
+  let interimTimer = null;
+  let interimAbort = null;
+  let lastTranslatedInterim = '';
+  let accessCode = localStorage.getItem('accessCode') || '';
+  let nextId = 1;
+
+  function notice(msg) {
+    noticeEl.textContent = msg || '';
+    noticeEl.style.display = msg ? 'block' : 'none';
+  }
+
+  /* ---------- 렌더링 ---------- */
+  function render() {
+    for (const lang of Object.keys(LANGS)) {
+      const box = $('.lines', panels[lang]);
+      const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      box.textContent = '';
+      if (!segments.length) {
+        const e = document.createElement('div');
+        e.className = 'empty';
+        e.textContent = lang === 'ko' ? '여기에 한국어 통역이 표시됩니다.' : lang === 'en' ? 'English interpretation appears here.' : '这里显示中文口译。';
+        box.appendChild(e);
+      }
+      for (const s of segments) {
+        const p = document.createElement('p');
+        const t = s.text[lang];
+        p.className = 'line' + (s.final ? '' : ' live') + (!t ? ' pending' : '');
+        p.textContent = t || '…';
+        box.appendChild(p);
+      }
+      if (stick) box.scrollTop = box.scrollHeight;
+    }
+    for (const [lang, el] of Object.entries(panels)) el.classList.toggle('src', lang === source);
+  }
+
+  /* ---------- 번역 ---------- */
+  function contextFor(seg) {
+    return segments.filter((s) => s.final && s !== seg && s.src === seg.src).slice(-3).map((s) => s.text[s.src]);
+  }
+
+  async function translate(seg, isFinal) {
+    const text = seg.text[seg.src].trim();
+    if (!text) return;
+    const req = ++seg.req;
+    let signal;
+    if (!isFinal) {
+      interimAbort?.abort();
+      interimAbort = new AbortController();
+      signal = interimAbort.signal;
+    }
+    try {
+      const r = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
+        body: JSON.stringify({ text, source: seg.src, context: contextFor(seg) }),
+        signal,
+      });
+      if (r.status === 401) {
+        const code = prompt('접속 코드를 입력하세요');
+        if (code) { accessCode = code; localStorage.setItem('accessCode', code); return translate(seg, isFinal); }
+        notice('접속 코드가 필요합니다.');
+        return;
+      }
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || `오류 ${r.status}`);
+      if (seg.final && !isFinal) return;       // 확정 후 도착한 임시 번역은 버림
+      if (req < seg.applied) return;           // 오래된 응답 무시
+      seg.applied = req;
+      for (const l of Object.keys(LANGS)) if (l !== seg.src && data[l]) seg.text[l] = data[l];
+      notice('');
+      render();
+      if (isFinal) speak(seg);
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      notice('번역 실패: ' + e.message);
+    }
+  }
+
+  function newSegment(src) {
+    const seg = { id: nextId++, src, text: { ko: '', en: '', zh: '' }, final: false, req: 0, applied: 0 };
+    segments.push(seg);
+    return seg;
+  }
+
+  function onInterim(text) {
+    if (!current) current = newSegment(source);
+    current.text[current.src] = text;
+    render();
+    clearTimeout(interimTimer);
+    interimTimer = setTimeout(() => {
+      if (current && current.text[current.src] !== lastTranslatedInterim) {
+        lastTranslatedInterim = current.text[current.src];
+        translate(current, false);
+      }
+    }, 550);
+  }
+
+  function onFinal(text) {
+    clearTimeout(interimTimer);
+    interimAbort?.abort();
+    if (!current) current = newSegment(source);
+    const seg = current;
+    current = null;
+    lastTranslatedInterim = '';
+    seg.text[seg.src] = text.trim();
+    seg.final = true;
+    render();
+    translate(seg, true);
+  }
+
+  /* ---------- 음성 출력 ---------- */
+  function speak(seg) {
+    const lang = $('#tts').value;
+    if (!lang || lang === seg.src || !seg.text[lang]) return;
+    const u = new SpeechSynthesisUtterance(seg.text[lang]);
+    u.lang = LANGS[lang].speak;
+    speechSynthesis.speak(u);
+  }
+
+  /* ---------- 음성 인식 ---------- */
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) notice('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Edge를 사용하거나, 아래 입력창으로 테스트하세요.');
+
+  function startRec() {
+    if (!SR) return;
+    const me = (rec = new SR());
+    rec.lang = LANGS[source].code;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = (ev) => {
+      if (rec !== me) return;
+      let interim = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const res = ev.results[i];
+        if (res.isFinal) onFinal(res[0].transcript);
+        else interim += res[0].transcript;
+      }
+      if (interim.trim()) onInterim(interim);
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'no-speech' || e.error === 'aborted') return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        notice('마이크 권한이 필요합니다. 주소창의 마이크 권한을 허용해 주세요.');
+      } else {
+        notice('음성 인식 오류: ' + e.error);
+      }
+      setListening(false);
+    };
+    rec.onend = () => { if (listening && rec === me) { try { startRec(); } catch {} } };   // 침묵 후 자동 종료 시 재시작
+    rec.start();
+  }
+
+  function setListening(on) {
+    listening = on;
+    $('#mic').classList.toggle('on', on);
+    $('#micLabel').textContent = on ? '통역 중지' : '통역 시작';
+    if (!on) {
+      const r = rec; rec = null;
+      try { r?.abort(); } catch {}
+      if (current && current.text[current.src].trim()) onFinal(current.text[current.src]);
+    }
+  }
+
+  $('#mic').addEventListener('click', () => {
+    if (!SR) return;
+    notice('');
+    if (listening) return setListening(false);
+    setListening(true);
+    startRec();
+  });
+
+  /* ---------- UI ---------- */
+  function setSource(lang) {
+    source = lang;
+    localStorage.setItem('src', lang);
+    document.querySelectorAll('#srcSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
+    if (listening) {            // 언어가 바뀌면 인식기를 새 언어로 재시작
+      if (current && current.text[current.src].trim()) onFinal(current.text[current.src]);
+      current = null;
+      const r = rec; rec = null;
+      listening = false; try { r?.abort(); } catch {} listening = true;
+      startRec();
+    }
+    render();
+  }
+  document.querySelectorAll('#srcSeg button').forEach((b) => b.addEventListener('click', () => setSource(b.dataset.lang)));
+
+  $('#clear').addEventListener('click', () => { segments = []; current = null; speechSynthesis.cancel(); render(); });
+
+  function sendTyped() {
+    const el = $('#typed');
+    const text = el.value.trim();
+    if (!text) return;
+    el.value = '';
+    current = newSegment(source);
+    current.text[source] = text;
+    onFinal(text);
+  }
+  $('#send').addEventListener('click', sendTyped);
+  $('#typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendTyped(); });
+
+  setSource(source);
+})();
+</script>
+</body>
+</html>
