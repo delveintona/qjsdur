@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>한·중·영 동시통역</title>
+<title>한·중 동시통역</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --line: #272b36; --text: #e8eaf0; --muted: #8b91a1;
-    --ko: #5b9dff; --ko-bg: #162338; --zh: #4cc38a; --zh-bg: #14291f; --en: #c39bff; --en-bg: #231a38;
+    --ko: #5b9dff; --ko-bg: #162338; --zh: #4cc38a; --zh-bg: #14291f;
     --live: #f5b84b; --danger: #ff5d5d;
   }
   * { box-sizing: border-box; }
@@ -41,10 +41,9 @@
   .bubble { padding: 10px 16px 14px; border-radius: 10px; border-left: 4px solid transparent; }
   .bubble.ko { background: var(--ko-bg); border-left-color: var(--ko); }
   .bubble.zh { background: var(--zh-bg); border-left-color: var(--zh); }
-  .bubble.en { background: var(--en-bg); border-left-color: var(--en); }
   .bubble.live { border-left-color: var(--live); outline: 1px dashed #6b5a2e; outline-offset: -1px; }
   .tag { font-size: 11px; font-weight: 600; margin-bottom: 4px; letter-spacing: .02em; }
-  .ko .tag { color: var(--ko); } .zh .tag { color: var(--zh); } .en .tag { color: var(--en); }
+  .ko .tag { color: var(--ko); } .zh .tag { color: var(--zh); }
   .orig { font-size: 13px; color: var(--muted); line-height: 1.5; word-break: break-word; }
   .tr { font-size: 24px; line-height: 1.45; margin-top: 6px; font-weight: 500; word-break: break-word; }
   .tr.wait { color: var(--muted); }
@@ -79,15 +78,11 @@
 </head>
 <body>
 <header>
-  <h1>🌐 동시통역</h1>
-  <label class="sel">통역 언어
-    <select id="pairSel"><option value="zh">한국어 ↔ 中文</option><option value="en">한국어 ↔ English</option></select>
-  </label>
+  <h1>🌐 한·중 동시통역</h1>
   <div class="seg" role="group" aria-label="인식 모드" id="modeSeg">
     <button data-mode="auto" aria-pressed="true" title="한국어/중국어를 자동으로 판단">자동 감지</button>
     <button data-mode="ko" aria-pressed="false">한국어만</button>
     <button data-mode="zh" aria-pressed="false" title="중국어만 인식 → 한국어로 통역">中文만</button>
-    <button data-mode="en" aria-pressed="false" title="영어만 인식 → 한국어로 통역 (영어 전용 인식기)">English만</button>
   </div>
   <div class="grow"></div>
   <label class="sel">번역 읽어주기
@@ -115,10 +110,10 @@
 
 <script>
 (() => {
-  const LABEL = { ko: '한국어', zh: '中文', en: 'English' };
-  const SHORT = { ko: '한', zh: '中', en: 'EN' };
-  const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
-  const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
+  const LABEL = { ko: '한국어', zh: '中文' };
+  const SHORT = { ko: '한', zh: '中' };
+  const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
+  const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
   const LATE_MS = 2000;           // 확정 직후 이 시간 안에 처음부터 확정 상태로 도착하는 "조용했던 인식기"의 결과는 뒤늦은 잔여 결과로 보고 무시
   const INTERIM_MAX_WAIT_MS = 400; // 계속 갱신돼도 이 시간마다는 임시 번역 요청
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
@@ -126,7 +121,7 @@
   // 쉬지 않고 계속 말할 때: 문장이 끝난 곳(문장부호 / 한국어 종결어미)에서 앞 문장들을 먼저 확정해 번역.
   // 쉬는 틈이 있으면 브라우저가 알아서 확정하므로, 이 기능은 정말 오래 쉬지 않고 말할 때만 작동하도록 기준을 높게 잡음.
   // min = 이 길이 이상일 때만 문장 끝으로 인정, cap = 문장 끝을 못 찾아도 이 길이를 넘으면 어쩔 수 없이 구절 단위로 끊음
-  const SEG = { ko: { min: 40, cap: 110 }, zh: { min: 25, cap: 70 }, en: { min: 90, cap: 200 } };
+  const SEG = { ko: { min: 40, cap: 110 }, zh: { min: 25, cap: 70 } };
   // 구어에서 문장 끝이 확실한 어미만. ("좋다 싶어서", "근데요 저는", "그러니까"처럼 문장 중간에 오는 흔한 말은 제외)
   const KO_END = /(?:[습입십]니[다까]|[어아해여]요|[에예]요|네요|군요|죠|까요|세요|[는은ㄴ]데요|거든요)$/;
   const $ = (s) => document.querySelector(s);
@@ -136,10 +131,10 @@
   const clip = (x) => { x = String(x || '').replace(/\s+/g, ' ').trim(); return x.length > 24 ? x.slice(0, 24) + '…(' + x.length + ')' : x; };
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
-  let pair = localStorage.getItem('pair') === 'en' ? 'en' : 'zh';   // 한국어의 상대 언어: zh | en
-  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh | en
-  if (!['auto', 'ko', 'zh', 'en'].includes(mode)) mode = 'auto';
-  if (mode === 'zh' || mode === 'en') pair = mode;           // 中文만 / English만 고정 모드는 상대 언어도 함께 정함
+  const pair = 'zh';                                         // 한국어의 상대 언어는 중국어 하나뿐
+  localStorage.removeItem('pair');                           // 예전에 영어를 골라 저장해 둔 설정이 남아 있어도 무시
+  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh
+  if (!['auto', 'ko', 'zh'].includes(mode)) mode = 'auto';
   let accessCode = localStorage.getItem('accessCode') || '';
   let turns = [];
   let current = null;        // 말하는 중인 턴
@@ -148,7 +143,7 @@
   let ttsUntil = 0, ttsPending = 0, recsPaused = false;
   let commitTimer = null, interimTimer = null, interimStart = 0;
   const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [], lateUntil: 0, logIdx: -1 });
-  const R = { ko: newR(), zh: newR(), en: newR() };
+  const R = { ko: newR(), zh: newR() };
   const nodes = new Map();
 
   const notice = (m) => { noticeEl.textContent = m || ''; noticeEl.style.display = m ? 'block' : 'none'; };
@@ -169,7 +164,7 @@
       final: false, finished: false, langKnown: false, want: null, busy: false, busyKey: '', ctrl: null, doneKey: '', failedKey: '', ...extra };
   }
   try {
-    turns = JSON.parse(localStorage.getItem('chat-v2') || '[]').map((t) => blankTurn({ ...t, final: true, finished: true, langKnown: true }));
+    turns = JSON.parse(localStorage.getItem('chat-v2') || '[]').filter((t) => LABEL[t.lang] && (!t.to || LABEL[t.to])).map((t) => blankTurn({ ...t, final: true, finished: true, langKnown: true }));
   } catch { turns = []; }
 
   /* ---------- 렌더링 ---------- */
@@ -202,7 +197,7 @@
     list.textContent = ''; nodes.clear();
     if (!turns.length) {
       const e = document.createElement('div'); e.className = 'empty';
-      e.innerHTML = `아래 <b>말하기 시작</b>을 누르고<br>한국어 ↔ ${LABEL[pair]} 중 편한 언어로 이야기해 보세요.<br>어느 언어인지 자동으로 판단해 상대 언어로 통역해 드려요.`;
+      e.innerHTML = `아래 <b>말하기 시작</b>을 누르고<br>한국어 또는 中文로 편하게 이야기해 보세요.<br>어느 언어인지 자동으로 판단해 상대 언어로 통역해 드려요.`;
       list.appendChild(e); return;
     }
     turns.forEach(syncTurn);
@@ -234,6 +229,15 @@
     return w.payload.text || c[lang] || Object.values(c)[0] || t.original;
   }
 
+  // 번역이 도착어가 아닌 언어로 나왔는지. 영어는 "iPhone 15 Pro" 같은 브랜드명만 있는 정상 번역을 거르지 않도록 영어 문장일 때만 틀린 것으로 봄
+  const EN_WORD = /\b(the|is|are|was|were|a|an|to|of|and|we|you|it|this|that|for|in|on|with|let|will|be|have|has|i|my|our|your|can|not|what|how)\b/i;
+  function wrongLang(text, need) {
+    const sc = scriptOf(text);
+    if (!sc || sc === need) return false;
+    if (sc === 'en') return !/[가-힣\u4e00-\u9fff]/.test(text) && EN_WORD.test(text);
+    return true;
+  }
+
   // 줄의 주된 글자 종류 (한글 ko / 한자 zh / 영문 en)
   function scriptOf(line) {
     let h = 0, z = 0, l = 0;
@@ -250,9 +254,7 @@
     lines.forEach((ln, idx) => {
       if (ln === '=') { fix.push('='); return; }
       const sc = scriptOf(ln);
-      if (lang === 'en') {                                   // 영어 화자: 번역(한국어)에도 영어 용어가 섞일 수 있어 글자로 구분 불가 → 위치로 판단
-        if (expectFix && idx > 0 && idx === lines.length - 1) fix.push(ln); else tr.push(ln);
-      } else if (sc === lang) fix.push(ln);                  // 화자 언어 글자로 쓰인 줄 = 보정 원문 (번역이 아님)
+      if (sc === lang) fix.push(ln);                         // 화자 언어 글자로 쓰인 줄 = 보정 원문 (번역이 아님)
       else tr.push(ln);
     });
     return { tr: tr.join(target === 'zh' ? '' : ' '), fix: fix.filter((x) => x !== '=').join(' ') || (fix.length ? '=' : '') };
@@ -272,6 +274,8 @@
     }
     if (lang === 'none') { t.noise = true; return; }
     if (lang !== 'ko' && lang !== w.pair) return;
+    // 번역은 반드시 도착어(한국어→중국어, 중국어→한국어) 글자여야 함. 영어 등 엉뚱한 언어면 화면에 내보내지 않음 (확정 요청이면 다시 요청)
+    if (tr && wrongLang(tr, lang === 'ko' ? 'zh' : 'ko')) { if (end) w.bad = true; tr = ''; }   // 스트리밍 중에는 글이 더 와야 판단 가능하므로 일단 보류
     t.noise = false; t.lang = lang; t.langKnown = true; t.to = lang === 'ko' ? w.pair : 'ko';
     t.original = originalFor(t, w, lang);
     if (tr) t.translation = tr.trimEnd();       // 새 글자가 도착하기 전까지는 이전 번역 유지 (깜빡임 방지)
@@ -287,7 +291,7 @@
     const r = await fetch('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-      body: JSON.stringify({ ...w.payload, pair: w.pair, final: w.final, context: contextFor(t), glossary: glossary() }),
+      body: JSON.stringify({ ...w.payload, pair: w.pair, final: w.final, strict: !!w.retried, context: contextFor(t), glossary: glossary() }),
       signal,
     });
     if (r.status === 401) {
@@ -309,7 +313,7 @@
     }
     buf += dec.decode();
     applyPartial(t, w, buf, true);
-    return 'ok';
+    return w.bad && w.final ? 'bad' : 'ok';
   }
 
   function finish(t, failed) {
@@ -344,6 +348,10 @@
     let result = '';
     try {
       result = await run(t, w, t.ctrl.signal);
+      if (result === 'bad') {                       // 도착어가 아닌 언어(영어 등)로 번역됨: 한 번 다시 요청, 그래도 틀리면 영어를 보여주지 않고 실패 처리 (앞서 보이던 임시 번역은 유지)
+        if (!w.retried) { dlog('API ✗ wrong-language output → retry'); w.retried = true; w.bad = false; }
+        else { dlog('API ✗ wrong-language output twice'); t.failedKey = w.key; }
+      }
       if (result === 'ok') { t.doneKey = w.key; notice(''); dlog('API ✓', w.final ? 'final' : 'interim', clip(t.translation)); }
     } catch (e) {
       dlog('API ✗', e.name === 'AbortError' ? 'aborted' : e.message);
@@ -537,7 +545,7 @@
 
   // 용어집의 이름·전문용어를 인식기에 직접 알려 줌 (브라우저가 지원할 때만: Chrome의 contextual biasing).
   // 인식 단계에서 해당 단어를 더 잘 알아듣게 되고, 이후 Claude 보정 단계도 그대로 적용됨.
-  const SCRIPT_OF = { ko: /[가-힣]/, zh: /[\u4e00-\u9fff]/, en: /^[A-Za-z0-9][A-Za-z0-9 .'&-]*$/ };
+  const SCRIPT_OF = { ko: /[가-힣]/, zh: /[\u4e00-\u9fff]/ };
   function applyPhrases(rec, lang) {
     if (!('phrases' in rec) || typeof SpeechRecognitionPhrase === 'undefined') return;
     try {
@@ -630,26 +638,8 @@
     showHeard();
   }
 
-  // 상대 언어 바꾸기 (한국어 ↔ 中文 / English)
-  function applyPairUI() {
-    const o = LABEL[pair];
-    $('#pairSel').value = pair;
-    $('#typed').placeholder = `직접 입력도 가능 (한국어/${o}) · Enter`;
-    $('#gloss').placeholder = pair === 'en'
-      ? '한 줄에 하나씩 (예: 김민수 / Minsu Kim, 매출 / sales revenue, ABC회사 / ABC Corp)'
-      : '한 줄에 하나씩 (예: 김민수 / 金敏洙, 매출 / 销售额, ABC회사)';
-  }
-  function setPair(p) {
-    pair = p; localStorage.setItem('pair', p);
-    if (mode === 'zh' || mode === 'en') mode = pair;
-    applyPairUI();
-    if (!turns.length) renderAll();
-    setMode(mode);
-  }
-
   function setMode(m) {
     mode = m; localStorage.setItem('mode', m);
-    if ((m === 'zh' || m === 'en') && pair !== m) { pair = m; localStorage.setItem('pair', m); applyPairUI(); if (!turns.length) renderAll(); }
     document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
     cont = null;
     if (listening) { if (current) commit(); stopRecs(); startRecs(); }
@@ -662,7 +652,6 @@
     setListening(!listening);
   });
   document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
-  $('#pairSel').addEventListener('change', (e) => setPair(e.target.value));
   $('#tts').value = localStorage.getItem('tts') || '';
   $('#tts').addEventListener('change', () => { localStorage.setItem('tts', $('#tts').value); if (!ttsMode()) { speechSynthesis.cancel(); ttsPending = 0; resumeRecs(); } });
   $('#clear').addEventListener('click', () => {
@@ -693,7 +682,6 @@
   $('#gloss').value = localStorage.getItem('glossary') || '';
   $('#gloss').addEventListener('input', () => localStorage.setItem('glossary', $('#gloss').value));
 
-  applyPairUI();
   setMode(mode);
   renderAll();
 })();
