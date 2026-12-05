@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>한·중 동시통역</title>
+<title>한·중·영 동시통역</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --line: #272b36; --text: #e8eaf0; --muted: #8b91a1;
-    --ko: #5b9dff; --ko-bg: #162338; --zh: #4cc38a; --zh-bg: #14291f;
+    --ko: #5b9dff; --ko-bg: #162338; --zh: #4cc38a; --zh-bg: #14291f; --en: #c39bff; --en-bg: #231a38;
     --live: #f5b84b; --danger: #ff5d5d;
   }
   * { box-sizing: border-box; }
@@ -41,9 +41,10 @@
   .bubble { padding: 10px 16px 14px; border-radius: 10px; border-left: 4px solid transparent; }
   .bubble.ko { background: var(--ko-bg); border-left-color: var(--ko); }
   .bubble.zh { background: var(--zh-bg); border-left-color: var(--zh); }
+  .bubble.en { background: var(--en-bg); border-left-color: var(--en); }
   .bubble.live { border-left-color: var(--live); outline: 1px dashed #6b5a2e; outline-offset: -1px; }
   .tag { font-size: 11px; font-weight: 600; margin-bottom: 4px; letter-spacing: .02em; }
-  .ko .tag { color: var(--ko); } .zh .tag { color: var(--zh); }
+  .ko .tag { color: var(--ko); } .zh .tag { color: var(--zh); } .en .tag { color: var(--en); }
   .orig { font-size: 13px; color: var(--muted); line-height: 1.5; word-break: break-word; }
   .tr { font-size: 24px; line-height: 1.45; margin-top: 6px; font-weight: 500; word-break: break-word; }
   .tr.wait { color: var(--muted); }
@@ -78,11 +79,14 @@
 </head>
 <body>
 <header>
-  <h1>🌐 한·중 동시통역</h1>
+  <h1>🌐 동시통역</h1>
+  <label class="sel">통역 언어
+    <select id="pairSel"><option value="zh">한국어 ↔ 中文</option><option value="en">한국어 ↔ English</option></select>
+  </label>
   <div class="seg" role="group" aria-label="인식 모드" id="modeSeg">
     <button data-mode="auto" aria-pressed="true" title="한국어/중국어를 자동으로 판단">자동 감지</button>
     <button data-mode="ko" aria-pressed="false">한국어만</button>
-    <button data-mode="zh" aria-pressed="false">中文만</button>
+    <button data-mode="zh" data-other aria-pressed="false">中文만</button>
   </div>
   <div class="grow"></div>
   <label class="sel">번역 읽어주기
@@ -109,37 +113,41 @@
 
 <script>
 (() => {
-  const LABEL = { ko: '한국어', zh: '中文' };
-  const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
-  const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
+  const LABEL = { ko: '한국어', zh: '中文', en: 'English' };
+  const SHORT = { ko: '한', zh: '中', en: 'EN' };
+  const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
+  const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
   const $ = (s) => document.querySelector(s);
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
-  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh
+  let pair = localStorage.getItem('pair') === 'en' ? 'en' : 'zh';   // 한국어의 상대 언어: zh | en
+  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | (상대 언어 = pair)
+  if (mode !== 'auto' && mode !== 'ko') mode = pair;
   let accessCode = localStorage.getItem('accessCode') || '';
   let turns = [];
   let current = null;        // 말하는 중인 턴
   let listening = false;
   let ttsUntil = 0;
   let commitTimer = null, interimTimer = null;
-  const R = { ko: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] },
-              zh: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] } };
+  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [], conf: 0, alts: [] });
+  const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
 
   const notice = (m) => { noticeEl.textContent = m || ''; noticeEl.style.display = m ? 'block' : 'none'; };
-  const activeLangs = () => (mode === 'auto' ? ['ko', 'zh'] : [mode]);
+  const activeLangs = () => (mode === 'auto' ? ['ko', pair] : [mode]);
+  const targetOf = (t) => t.to || (t.lang === 'ko' ? 'zh' : 'ko');   // 번역 대상 언어 (이전 저장본은 중국어 기준)
   const muted = () => speechSynthesis.speaking || Date.now() < ttsUntil;
 
   /* ---------- 저장/불러오기 ---------- */
   function save() {
     const keep = turns.filter((t) => t.finished && t.original).slice(-300)
-      .map(({ id, lang, original, translation }) => ({ id, lang, original, translation }));
+      .map(({ id, lang, to, original, translation }) => ({ id, lang, to, original, translation }));
     try { localStorage.setItem('chat-v2', JSON.stringify(keep)); } catch {}
   }
   function blankTurn(extra) {
-    return { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), lang: 'ko', original: '', translation: '',
+    return { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), lang: 'ko', to: '', original: '', translation: '',
       final: false, finished: false, langKnown: false, want: null, busy: false, busyKey: '', ctrl: null, doneKey: '', failedKey: '', ...extra };
   }
   try {
@@ -176,7 +184,7 @@
     list.textContent = ''; nodes.clear();
     if (!turns.length) {
       const e = document.createElement('div'); e.className = 'empty';
-      e.innerHTML = '아래 <b>말하기 시작</b>을 누르고<br>한국어 또는 中文로 이야기해 보세요.<br>어느 언어인지 자동으로 판단해 상대 언어로 통역해 드려요.';
+      e.innerHTML = `아래 <b>말하기 시작</b>을 누르고<br>한국어 ↔ ${LABEL[pair]} 중 편한 언어로 이야기해 보세요.<br>어느 언어인지 자동으로 판단해 상대 언어로 통역해 드려요.`;
       list.appendChild(e); return;
     }
     turns.forEach(syncTurn);
@@ -212,8 +220,8 @@
     if (i < 0) { if (!end) return; lang = buf.trim().toLowerCase(); tr = ''; }
     else { lang = buf.slice(0, i).trim().toLowerCase(); tr = buf.slice(i + 1).replace(/^\s+/, ''); }
     if (lang === 'none') { t.noise = true; return; }
-    if (lang !== 'ko' && lang !== 'zh') return;
-    t.noise = false; t.lang = lang; t.langKnown = true;
+    if (lang !== 'ko' && lang !== w.pair) return;
+    t.noise = false; t.lang = lang; t.langKnown = true; t.to = lang === 'ko' ? w.pair : 'ko';
     t.original = originalFor(t, w, lang);
     if (tr) t.translation = tr.trimEnd();       // 새 글자가 도착하기 전까지는 이전 번역 유지 (깜빡임 방지)
     syncTurn(t);
@@ -223,7 +231,7 @@
     const r = await fetch('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-      body: JSON.stringify({ ...w.payload, context: contextFor(t), glossary: glossary() }),
+      body: JSON.stringify({ ...w.payload, pair: w.pair, context: contextFor(t), glossary: glossary() }),
       signal,
     });
     if (r.status === 401) {
@@ -261,7 +269,7 @@
   // verifyLang: 확정 시 신뢰도상 가장 유력한 언어. 임시 번역이 다른 언어로 판단했다면 신뢰도/대안을 넣어 한 번 더 확인함.
   function want(t, payload, isFinal, verifyLang) {
     const key = JSON.stringify({ c: payload.candidates, t: payload.text });   // 신뢰도 등 부가정보는 중복 판단에서 제외
-    t.want = { payload, key, final: isFinal, verify: verifyLang || '', rechecked: false };
+    t.want = { payload, key, pair, final: isFinal, verify: verifyLang || '', rechecked: false };
     pump(t);
   }
 
@@ -296,7 +304,7 @@
   function speak(t) {
     if ($('#tts').value !== 'on' || !t.translation) return;
     const u = new SpeechSynthesisUtterance(t.translation);
-    u.lang = SPEAK_LANG[t.lang === 'ko' ? 'zh' : 'ko'];
+    u.lang = SPEAK_LANG[targetOf(t)];
     u.onend = u.onerror = () => { ttsUntil = Date.now() + 700; };
     speechSynthesis.speak(u);
   }
@@ -317,7 +325,7 @@
       if (a.length) alts[l] = a.slice(0, 2);
     }
     let best = '';
-    if (conf.ko > 0 && conf.zh > 0 && Math.abs(conf.ko - conf.zh) >= 0.15) best = conf.ko > conf.zh ? 'ko' : 'zh';
+    if (conf.ko > 0 && conf[pair] > 0 && Math.abs(conf.ko - conf[pair]) >= 0.15) best = conf.ko > conf[pair] ? 'ko' : pair;
     return { payload: { ...(Object.keys(conf).length ? { conf } : {}), ...(Object.keys(alts).length ? { alts } : {}) }, best };
   }
 
@@ -325,7 +333,7 @@
   function showHeard() {
     const el = $('#heard');
     if (!listening) { el.textContent = ''; return; }
-    const parts = activeLangs().map((l) => `<b>${l === 'ko' ? '한' : '中'}</b> ${(R[l].text || '…').replace(/[<>&]/g, '')}`);
+    const parts = activeLangs().map((l) => `<b>${SHORT[l]}</b> ${(R[l].text || '…').replace(/[<>&]/g, '')}`);
     el.innerHTML = '들린 말: ' + parts.join(' &nbsp;·&nbsp; ');
   }
 
@@ -423,7 +431,7 @@
   }
 
   function stopRecs() {
-    for (const l of ['ko', 'zh']) {
+    for (const l of Object.keys(R)) {
       const rec = R[l].rec; R[l].rec = null; R[l].restarts = [];
       try { rec?.abort(); } catch {}
     }
@@ -439,6 +447,25 @@
     showHeard();
   }
 
+  // 상대 언어 바꾸기 (한국어 ↔ 中文 / English)
+  function applyPairUI() {
+    const o = LABEL[pair];
+    $('#pairSel').value = pair;
+    const b = document.querySelector('#modeSeg button[data-other]');
+    b.dataset.mode = pair; b.textContent = `${o}만`;
+    $('#typed').placeholder = `직접 입력도 가능 (한국어/${o}) · Enter`;
+    $('#gloss').placeholder = pair === 'en'
+      ? '한 줄에 하나씩 (예: 김민수 / Minsu Kim, 매출 / sales revenue, ABC회사 / ABC Corp)'
+      : '한 줄에 하나씩 (예: 김민수 / 金敏洙, 매출 / 销售额, ABC회사)';
+  }
+  function setPair(p) {
+    pair = p; localStorage.setItem('pair', p);
+    if (mode !== 'auto' && mode !== 'ko') mode = pair;
+    applyPairUI();
+    if (!turns.length) renderAll();
+    setMode(mode);
+  }
+
   function setMode(m) {
     mode = m; localStorage.setItem('mode', m);
     document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
@@ -452,6 +479,7 @@
     setListening(!listening);
   });
   document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('#pairSel').addEventListener('change', (e) => setPair(e.target.value));
   $('#clear').addEventListener('click', () => {
     if (turns.length && !confirm('대화 기록을 모두 지울까요?')) return;
     turns.forEach((t) => t.ctrl?.abort());
@@ -474,6 +502,7 @@
   $('#gloss').value = localStorage.getItem('glossary') || '';
   $('#gloss').addEventListener('input', () => localStorage.setItem('glossary', $('#gloss').value));
 
+  applyPairUI();
   setMode(mode);
   renderAll();
 })();

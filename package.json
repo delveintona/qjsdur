@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "한국어↔中文 실시간 동시통역 웹앱 (Claude Haiku)",
+  "description": "한국어↔中文/English 실시간 동시통역 웹앱 (Claude Haiku)",
   "scripts": {
     "dev": "node --env-file=.env.local dev-server.js"
   },
