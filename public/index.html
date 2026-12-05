@@ -105,6 +105,7 @@
     <summary>용어집 — 이름·전문용어를 적어 두면 인식 오류를 보정해요</summary>
     <textarea id="gloss" placeholder="한 줄에 하나씩 (예: 김민수 / 金敏洙, 매출 / 销售额, ABC회사)"></textarea>
   </details>
+  <button id="copyLog" class="ghost" type="button" style="margin:0 0 6px">로그 복사 (문제 생겼을 때)</button>
 </div>
 <footer>
   <button id="mic" type="button"><span class="dot"></span><span id="micLabel">말하기 시작</span></button>
@@ -123,10 +124,16 @@
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
   // 쉬지 않고 계속 말할 때: 문장이 끝난 곳(문장부호 / 한국어 종결어미)에서 앞 문장들을 먼저 확정해 번역.
+  // 쉬는 틈이 있으면 브라우저가 알아서 확정하므로, 이 기능은 정말 오래 쉬지 않고 말할 때만 작동하도록 기준을 높게 잡음.
   // min = 이 길이 이상일 때만 문장 끝으로 인정, cap = 문장 끝을 못 찾아도 이 길이를 넘으면 어쩔 수 없이 구절 단위로 끊음
-  const SEG = { ko: { min: 12, cap: 80 }, zh: { min: 8, cap: 40 }, en: { min: 25, cap: 140 } };
-  const KO_END = /(?:다|요|죠|[습입십]니까)$/;
+  const SEG = { ko: { min: 40, cap: 110 }, zh: { min: 25, cap: 70 }, en: { min: 90, cap: 200 } };
+  // 구어에서 문장 끝이 확실한 어미만. ("좋다 싶어서", "근데요 저는", "그러니까"처럼 문장 중간에 오는 흔한 말은 제외)
+  const KO_END = /(?:[습입십]니[다까]|[어아해여]요|[에예]요|네요|군요|죠|까요|세요|[는은ㄴ]데요|거든요)$/;
   const $ = (s) => document.querySelector(s);
+  // 진단 로그 (문제가 생기면 하단 '로그 복사'로 복사해서 전달) — 원문은 앞 24자만 기록
+  const LOG = [], T0 = Date.now();
+  const dlog = (...a) => { LOG.push(((Date.now() - T0) / 1000).toFixed(2) + 's ' + a.join(' ')); if (LOG.length > 600) LOG.shift(); };
+  const clip = (x) => { x = String(x || '').replace(/\s+/g, ' ').trim(); return x.length > 24 ? x.slice(0, 24) + '…(' + x.length + ')' : x; };
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
   let pair = localStorage.getItem('pair') === 'en' ? 'en' : 'zh';   // 한국어의 상대 언어: zh | en
@@ -140,7 +147,7 @@
   let listening = false;
   let ttsUntil = 0, ttsPending = 0, recsPaused = false;
   let commitTimer = null, interimTimer = null, interimStart = 0;
-  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [], lateUntil: 0 });
+  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [], lateUntil: 0, logIdx: -1 });
   const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
 
@@ -203,6 +210,7 @@
   }
 
   function removeTurn(t) {
+    dlog('REMOVE turn', clip(t.original), t.noise ? '(noise)' : '');
     t.ctrl?.abort();
     turns = turns.filter((x) => x !== t);
     nodes.get(t.id)?.remove(); nodes.delete(t.id);
@@ -300,11 +308,13 @@
     if (w.key === t.failedKey) { if (w.final) finish(t, true); return; }
 
     t.busy = true; t.busyKey = w.key; t.ctrl = new AbortController();
+    dlog('API →', w.final ? 'final' : 'interim', clip(t.id.slice(-4)), clip(JSON.stringify(w.payload.candidates || w.payload.text)));
     let result = '';
     try {
       result = await run(t, w, t.ctrl.signal);
-      if (result === 'ok') { t.doneKey = w.key; notice(''); }
+      if (result === 'ok') { t.doneKey = w.key; notice(''); dlog('API ✓', w.final ? 'final' : 'interim', clip(t.translation)); }
     } catch (e) {
+      dlog('API ✗', e.name === 'AbortError' ? 'aborted' : e.message);
       if (e.name !== 'AbortError') { t.failedKey = w.key; notice('번역 실패: ' + e.message); }
     } finally {
       t.busy = false; t.ctrl = null;
@@ -389,6 +399,7 @@
     consume(L, cut);
     for (const l of activeLangs()) if (l !== L) consume(l, R[l].text.length);   // 다른 인식기의 지금까지 결과는 버림
     cont = L;
+    dlog('SEGMENT cut', L, clip(head), '| rest:', clip(R[L].text));
     current = null;
     t.original = head; t.final = true; syncTurn(t);
     want(t, { candidates: { [L]: head }, fixed: true }, true);
@@ -447,6 +458,7 @@
 
   function commit() {
     clearTimeout(commitTimer); commitTimer = null;
+    dlog('COMMIT', JSON.stringify(Object.fromEntries(Object.entries(candidates()).map(([k, v]) => [k, clip(v)]))));
     const fixed = mode !== 'auto' || !!cont;
     cont = null;
     clearTimeout(interimTimer); interimTimer = null;
@@ -525,6 +537,8 @@
         }
         st.lateUntil = 0;
         st.cur = i; st.text = joinText(st.carry, stripDone(res[0].transcript, st.done), lang);
+        if (res.isFinal || i !== st.logIdx) dlog('rec', lang, 'idx' + i, res.isFinal ? 'FINAL' : 'interim', clip(st.text));
+        st.logIdx = i;
         if (st.text.trim().length >= 2) bargeIn();
         if (res.isFinal) {
           st.fin = true;
@@ -536,6 +550,7 @@
       onRecChange();
     };
     rec.onerror = (e) => {
+      dlog('rec', lang, 'ERROR', e.error);
       if (st.rec !== rec) return;
       if (e.error === 'no-speech' || e.error === 'aborted') return;
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') notice('마이크 권한이 필요합니다. 주소창의 마이크 권한을 허용해 주세요.');
@@ -544,6 +559,7 @@
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') setListening(false);
     };
     rec.onend = () => {
+      dlog('rec', lang, 'END', st.rec === rec ? '' : '(stale)', 'pending:', clip(st.text));
       if (!listening || st.rec !== rec) return;
       const now = Date.now();
       st.restarts = st.restarts.filter((x) => now - x < 5000); st.restarts.push(now);
@@ -634,6 +650,12 @@
   }
   $('#send').addEventListener('click', sendTyped);
   $('#typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendTyped(); });
+
+  $('#copyLog').addEventListener('click', async () => {
+    const text = LOG.join('\n');
+    try { await navigator.clipboard.writeText(text); notice('로그를 복사했어요. 그대로 붙여넣어 전달해 주세요.'); }
+    catch { prompt('아래 로그를 복사하세요', text.slice(-3000)); }
+  });
 
   const glossary = () => ($('#gloss').value || '').trim().slice(0, 600);
   $('#gloss').value = localStorage.getItem('glossary') || '';
