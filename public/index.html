@@ -119,6 +119,8 @@
   const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
+  // 쉬지 않고 계속 말할 때: 인식 결과가 min자를 넘으면 말하는 도중에 앞부분을 끊어 먼저 번역 (끝 keep자는 수정될 수 있어 남겨 둠)
+  const SEG = { ko: { min: 30, keep: 8 }, zh: { min: 20, keep: 3 }, en: { min: 70, keep: 18 } };
   const $ = (s) => document.querySelector(s);
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
@@ -128,10 +130,11 @@
   let accessCode = localStorage.getItem('accessCode') || '';
   let turns = [];
   let current = null;        // 말하는 중인 턴
+  let cont = null;           // 쉬지 않고 이어지는 말: 이미 판단된 언어 (자연스러운 끊김이 오면 해제)
   let listening = false;
   let ttsUntil = 0;
   let commitTimer = null, interimTimer = null;
-  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [], conf: 0, alts: [] });
+  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, off: 0, committed: -1, restarts: [], conf: 0, alts: [] });
   const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
 
@@ -312,8 +315,43 @@
   /* ---------- 인식 결과 → 턴 ---------- */
   function candidates() {
     const c = {};
-    for (const l of activeLangs()) if (R[l].text.trim()) c[l] = R[l].text.trim();
+    const langs = mode === 'auto' && cont ? [cont] : activeLangs();      // 이어지는 말은 이미 판단된 언어만
+    for (const l of langs) if (R[l].text.trim()) c[l] = R[l].text.trim();
     return c;
+  }
+
+  // 길어진 인식 결과를 어디서 끊을지: 문장부호 > (한국어/영어) 공백 > (중국어) 글자 단위. 끝 keep자는 남김
+  function findCut(text, L) {
+    const { min, keep } = SEG[L];
+    const limit = text.length - keep, floor = Math.floor(min / 2);
+    let best = -1;
+    for (const m of text.matchAll(/[.!?。！？…,，、;；]/g)) if (m.index + 1 <= limit && m.index + 1 >= floor) best = m.index + 1;
+    if (best > 0) return best;
+    if (L === 'zh') return limit >= floor ? limit : -1;
+    const sp = text.lastIndexOf(' ', limit);
+    return sp >= floor ? sp + 1 : -1;
+  }
+
+  // 쉬지 않고 말해 인식 결과가 길어졌으면 앞부분을 확정해 번역하고, 나머지는 다음 턴으로 이어 감
+  function segment() {
+    const t = current;
+    if (!t || t.finished || t.noise) return false;
+    const L = mode !== 'auto' ? mode : (t.langKnown ? t.lang : null);
+    if (!L || !R[L] || !activeLangs().includes(L)) return false;
+    const text = R[L].text;
+    if (text.trim().length < SEG[L].min) return false;
+    const cut = findCut(text, L);
+    const head = cut > 0 ? text.slice(0, cut).trim() : '';
+    if (!head) return false;
+    clearTimeout(interimTimer); clearTimeout(commitTimer); commitTimer = null;
+    R[L].off += cut; R[L].text = text.slice(cut);
+    for (const l of activeLangs()) if (l !== L) { R[l].off += R[l].text.length; R[l].text = ''; }   // 다른 인식기의 지금까지 결과는 버림
+    cont = L;
+    current = null;
+    t.original = head; t.final = true; syncTurn(t);
+    want(t, { candidates: { [L]: head } }, true);
+    onRecChange();                                       // 남은 뒷부분으로 새 턴 시작
+    return true;
   }
 
   // 확정 시 함께 보낼 신뢰도/대안 후보. best = 신뢰도 차이가 뚜렷할 때의 유력 언어
@@ -341,7 +379,7 @@
     showHeard();
     const c = candidates();
     if (!Object.keys(c).length) return;
-    if (!current) current = newTurn();
+    if (!current) current = newTurn(mode === 'auto' && cont ? { lang: cont, langKnown: true } : {});
     if (mode !== 'auto') { current.lang = mode; current.original = c[mode] || ''; }        // 고정 모드는 원문 즉시 표시
     else if (current.langKnown && c[current.lang]) current.original = c[current.lang];     // 언어가 판단된 뒤엔 원문을 실시간 갱신
     syncTurn(current);
@@ -349,6 +387,7 @@
     if (activeLangs().some((l) => R[l].fin)) {
       if (!commitTimer) commitTimer = setTimeout(commit, mode === 'auto' ? COMMIT_WAIT_MS : 0);
     } else {
+      if (segment()) return;
       clearTimeout(interimTimer);
       interimTimer = setTimeout(() => {
         if (!current) return;
@@ -361,12 +400,13 @@
 
   function commit() {
     clearTimeout(commitTimer); commitTimer = null;
+    cont = null;
     clearTimeout(interimTimer);
     const c = candidates();
     const h = hints(c);
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
       R[l].committed = Math.max(R[l].committed, R[l].cur);
-      R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
+      R[l].off = 0; R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
     }
     showHeard();
     const t = current; current = null;
@@ -384,7 +424,7 @@
   function startRec(lang) {
     const st = R[lang];
     const rec = new SR();
-    st.rec = rec; st.cur = -1; st.committed = -1; st.text = ''; st.fin = false; st.conf = 0; st.alts = [];
+    st.rec = rec; st.cur = -1; st.idx = -1; st.off = 0; st.committed = -1; st.text = ''; st.fin = false; st.conf = 0; st.alts = [];
     rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
     rec.onresult = (ev) => {
       if (st.rec !== rec) return;
@@ -392,7 +432,8 @@
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (i <= st.committed) continue;
         const res = ev.results[i];
-        st.cur = i; st.text = res[0].transcript;
+        if (i !== st.idx) { st.idx = i; st.off = 0; }       // 새 결과가 시작되면 끊은 위치 초기화
+        st.cur = i; st.text = res[0].transcript.slice(st.off);
         if (res.isFinal) {
           st.fin = true;
           st.conf = res[0].confidence || 0;                       // 확정 결과에만 신뢰도가 있음
@@ -440,6 +481,7 @@
 
   function setListening(on) {
     listening = on;
+    cont = null;
     $('#mic').classList.toggle('on', on);
     $('#micLabel').textContent = on ? '중지' : '말하기 시작';
     if (on) startRecs();
@@ -469,6 +511,7 @@
   function setMode(m) {
     mode = m; localStorage.setItem('mode', m);
     document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+    cont = null;
     if (listening) { if (current) commit(); stopRecs(); startRecs(); }
   }
 
