@@ -67,6 +67,12 @@
     border-radius: 12px; padding: 11px 13px; font-size: 15px;
   }
   footer .send { flex: none; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 11px 16px; font-size: 14px; cursor: pointer; }
+  #tools { border-top: 1px solid var(--line); background: var(--panel); padding: 6px 14px 0; font-size: 12px; color: var(--muted); }
+  #heard { min-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #heard b { color: var(--text); font-weight: 600; }
+  #tools summary { cursor: pointer; padding: 4px 0; user-select: none; }
+  #gloss { width: 100%; height: 64px; resize: vertical; margin: 4px 0 6px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px; }
+  footer { border-top: 0; }
   @media (max-width: 600px) { .tr { font-size: 20px; } }
 </style>
 </head>
@@ -88,6 +94,13 @@
 
 <div id="chat"><div class="wrap" id="list"></div></div>
 
+<div id="tools">
+  <div id="heard" aria-live="off"></div>
+  <details>
+    <summary>용어집 — 이름·전문용어를 적어 두면 인식 오류를 보정해요</summary>
+    <textarea id="gloss" placeholder="한 줄에 하나씩 (예: 김민수 / 金敏洙, 매출 / 销售额, ABC회사)"></textarea>
+  </details>
+</div>
 <footer>
   <button id="mic" type="button"><span class="dot"></span><span id="micLabel">말하기 시작</span></button>
   <input id="typed" type="text" placeholder="직접 입력도 가능 (한국어/中文) · Enter" autocomplete="off">
@@ -210,7 +223,7 @@
     const r = await fetch('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-      body: JSON.stringify({ ...w.payload, context: contextFor(t) }),
+      body: JSON.stringify({ ...w.payload, context: contextFor(t), glossary: glossary() }),
       signal,
     });
     if (r.status === 401) {
@@ -245,8 +258,10 @@
   }
 
   // 턴마다 요청은 항상 1개만 진행. 진행 중에 더 새로운 요청이 생기면 끝난 뒤 최신 것만 보냄.
-  function want(t, payload, isFinal) {
-    t.want = { payload, key: JSON.stringify(payload), final: isFinal };
+  // verifyLang: 확정 시 신뢰도상 가장 유력한 언어. 임시 번역이 다른 언어로 판단했다면 신뢰도/대안을 넣어 한 번 더 확인함.
+  function want(t, payload, isFinal, verifyLang) {
+    const key = JSON.stringify({ c: payload.candidates, t: payload.text });   // 신뢰도 등 부가정보는 중복 판단에서 제외
+    t.want = { payload, key, final: isFinal, verify: verifyLang || '', rechecked: false };
     pump(t);
   }
 
@@ -257,7 +272,11 @@
       if (w.final && t.busyKey !== w.key) t.ctrl?.abort();   // 확정 텍스트가 달라졌으면 진행 중인 요청을 버리고 다시
       return;
     }
-    if (w.key === t.doneKey) { if (w.final) finish(t, false); return; }
+    if (w.key === t.doneKey) {
+      if (!w.final) return;
+      if (w.verify && t.langKnown && t.lang !== w.verify && !w.rechecked) { w.rechecked = true; t.doneKey = ''; }   // 신뢰도와 다르게 판단했으면 재확인
+      else { finish(t, false); return; }
+    }
     if (w.key === t.failedKey) { if (w.final) finish(t, true); return; }
 
     t.busy = true; t.busyKey = w.key; t.ctrl = new AbortController();
@@ -289,7 +308,29 @@
     return c;
   }
 
+  // 확정 시 함께 보낼 신뢰도/대안 후보. best = 신뢰도 차이가 뚜렷할 때의 유력 언어
+  function hints(c) {
+    const conf = {}, alts = {};
+    for (const l of Object.keys(c)) {
+      if (R[l].conf > 0) conf[l] = Math.round(R[l].conf * 100) / 100;
+      const a = R[l].alts.filter((s) => s && s.trim() && s.trim() !== c[l]);
+      if (a.length) alts[l] = a.slice(0, 2);
+    }
+    let best = '';
+    if (conf.ko > 0 && conf.zh > 0 && Math.abs(conf.ko - conf.zh) >= 0.15) best = conf.ko > conf.zh ? 'ko' : 'zh';
+    return { payload: { ...(Object.keys(conf).length ? { conf } : {}), ...(Object.keys(alts).length ? { alts } : {}) }, best };
+  }
+
+  // 인식기가 방금 들은 말을 하단에 표시 (어느 인식기가 문제인지 확인용)
+  function showHeard() {
+    const el = $('#heard');
+    if (!listening) { el.textContent = ''; return; }
+    const parts = activeLangs().map((l) => `<b>${l === 'ko' ? '한' : '中'}</b> ${(R[l].text || '…').replace(/[<>&]/g, '')}`);
+    el.innerHTML = '들린 말: ' + parts.join(' &nbsp;·&nbsp; ');
+  }
+
   function onRecChange() {
+    showHeard();
     const c = candidates();
     if (!Object.keys(c).length) return;
     if (!current) current = newTurn();
@@ -314,15 +355,18 @@
     clearTimeout(commitTimer); commitTimer = null;
     clearTimeout(interimTimer);
     const c = candidates();
+    const h = hints(c);
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
       R[l].committed = Math.max(R[l].committed, R[l].cur);
-      R[l].text = ''; R[l].fin = false;
+      R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
     }
+    showHeard();
     const t = current; current = null;
     if (!t) return;
     if (!Object.keys(c).length) { removeTurn(t); return; }
     t.final = true; syncTurn(t);
-    want(t, { candidates: c }, true);          // 마지막 임시 번역과 같은 텍스트면 새로 요청하지 않고 그 결과를 그대로 확정
+    // 마지막 임시 번역과 같은 텍스트면 새로 요청하지 않고 그 결과를 확정 (단, 신뢰도가 다른 언어를 가리키면 한 번 재확인)
+    want(t, { candidates: c, ...h.payload }, true, h.best);
   }
 
   /* ---------- 음성 인식 ---------- */
@@ -332,15 +376,21 @@
   function startRec(lang) {
     const st = R[lang];
     const rec = new SR();
-    st.rec = rec; st.cur = -1; st.committed = -1; st.text = ''; st.fin = false;
-    rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true;
+    st.rec = rec; st.cur = -1; st.committed = -1; st.text = ''; st.fin = false; st.conf = 0; st.alts = [];
+    rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
     rec.onresult = (ev) => {
       if (st.rec !== rec) return;
       if (muted()) { st.committed = Math.max(st.committed, ev.results.length - 1); return; }   // 읽어주는 소리는 무시
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (i <= st.committed) continue;
-        st.cur = i; st.text = ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) st.fin = true;
+        const res = ev.results[i];
+        st.cur = i; st.text = res[0].transcript;
+        if (res.isFinal) {
+          st.fin = true;
+          st.conf = res[0].confidence || 0;                       // 확정 결과에만 신뢰도가 있음
+          st.alts = [];
+          for (let k = 1; k < res.length; k++) st.alts.push(res[k].transcript);
+        }
       }
       onRecChange();
     };
@@ -386,6 +436,7 @@
     $('#micLabel').textContent = on ? '중지' : '말하기 시작';
     if (on) startRecs();
     else { if (current) commit(); stopRecs(); }
+    showHeard();
   }
 
   function setMode(m) {
@@ -418,6 +469,10 @@
   }
   $('#send').addEventListener('click', sendTyped);
   $('#typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendTyped(); });
+
+  const glossary = () => ($('#gloss').value || '').trim().slice(0, 600);
+  $('#gloss').value = localStorage.getItem('glossary') || '';
+  $('#gloss').addEventListener('input', () => localStorage.setItem('glossary', $('#gloss').value));
 
   setMode(mode);
   renderAll();
