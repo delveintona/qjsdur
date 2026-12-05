@@ -161,7 +161,7 @@
   /* ---------- 저장/불러오기 ---------- */
   function save() {
     const keep = turns.filter((t) => t.finished && t.original).slice(-300)
-      .map(({ id, lang, to, original, translation }) => ({ id, lang, to, original, translation }));
+      .map(({ id, lang, to, original, translation, raw }) => ({ id, lang, to, original, translation, raw }));
     try { localStorage.setItem('chat-v2', JSON.stringify(keep)); } catch {}
   }
   function blankTurn(extra) {
@@ -180,7 +180,7 @@
     el.textContent = '';
     const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = LABEL[t.lang];
     el.appendChild(tag);
-    if (t.original) { const o = document.createElement('div'); o.className = 'orig'; o.textContent = t.original; el.appendChild(o); }
+    if (t.original) { const o = document.createElement('div'); o.className = 'orig'; o.textContent = t.original; if (t.raw) o.title = '인식된 그대로: ' + t.raw; el.appendChild(o); }
     const tr = document.createElement('div');
     if (t.translation) { tr.className = 'tr'; tr.textContent = t.translation; }
     else { tr.className = 'tr wait'; tr.innerHTML = t.original ? '<span class="dots"></span>' : '듣는 중<span class="dots"></span>'; }
@@ -224,7 +224,8 @@
   }
 
   /* ---------- 번역 (스트리밍) ---------- */
-  const contextFor = (t) => turns.filter((x) => x !== t && x.finished && x.original).slice(-4).map((x) => ({ lang: x.lang, text: x.original }));
+  // 직전 대화 6개: 원문(보정된)과 번역 결과를 함께 전달 → 문맥으로 오인식을 바로잡고 용어·말투를 일관되게 유지
+  const contextFor = (t) => turns.filter((x) => x !== t && x.finished && x.original).slice(-6).map((x) => ({ lang: x.lang, text: x.original, tr: x.translation }));
 
   // 말하는 도중이면 인식기의 최신 원문을, 확정된 턴이면 요청 시점의 원문을 보여줌
   function originalFor(t, w, lang) {
@@ -233,17 +234,29 @@
     return w.payload.text || c[lang] || Object.values(c)[0] || t.original;
   }
 
+  // 응답 형식: 1행 언어코드 / 2행 번역 / (확정 요청만) 3행 보정된 원문 또는 '='
   function applyPartial(t, w, buf, end) {
+    // 임시 번역이 이미 보이는 말풍선의 확정 요청은, 글이 줄었다 늘었다 깜빡이지 않도록 끝까지 받은 뒤 한 번에 교체
+    if (w.final && t.translation && !end) return;
     const i = buf.indexOf('\n');
-    let lang, tr;
+    let lang, tr = '', fix = '';
     const norm = (x) => x.toLowerCase().replace(/[^a-z]/g, '');     // 모델이 따옴표 등을 섞어도 언어 코드만 취함
-    if (i < 0) { if (!end) return; lang = norm(buf); tr = ''; }
-    else { lang = norm(buf.slice(0, i)); tr = buf.slice(i + 1).replace(/^\s+/, ''); }
+    if (i < 0) { if (!end) return; lang = norm(buf); }
+    else {
+      lang = norm(buf.slice(0, i));
+      const lines = buf.slice(i + 1).replace(/^\s+/, '').split('\n');
+      tr = lines[0]; fix = lines.slice(1).join(' ').trim();
+    }
     if (lang === 'none') { t.noise = true; return; }
     if (lang !== 'ko' && lang !== w.pair) return;
     t.noise = false; t.lang = lang; t.langKnown = true; t.to = lang === 'ko' ? w.pair : 'ko';
     t.original = originalFor(t, w, lang);
     if (tr) t.translation = tr.trimEnd();       // 새 글자가 도착하기 전까지는 이전 번역 유지 (깜빡임 방지)
+    // 모델이 문맥으로 바로잡은 원문(오인식 보정)을 화면에 보여줌. 인식된 그대로의 글은 말풍선에 마우스를 올리면 확인 가능
+    if (end && w.final && fix && fix !== '=' && t.original) {
+      const a = t.original.length, b = fix.length;
+      if (b >= a * 0.4 && b <= a * 2.5 + 10 && fix !== t.original) { t.raw = t.original; t.original = fix; }
+    }
     syncTurn(t);
   }
 
@@ -251,7 +264,7 @@
     const r = await fetch('/api/translate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-      body: JSON.stringify({ ...w.payload, pair: w.pair, context: contextFor(t), glossary: glossary() }),
+      body: JSON.stringify({ ...w.payload, pair: w.pair, final: w.final, context: contextFor(t), glossary: glossary() }),
       signal,
     });
     if (r.status === 401) {
@@ -286,10 +299,10 @@
   }
 
   // 턴마다 요청은 항상 1개만 진행. 진행 중에 더 새로운 요청이 생기면 끝난 뒤 최신 것만 보냄.
-  // verifyLang: 확정 시 신뢰도상 가장 유력한 언어. 임시 번역이 다른 언어로 판단했다면 신뢰도/대안을 넣어 한 번 더 확인함.
-  function want(t, payload, isFinal, verifyLang) {
-    const key = JSON.stringify({ c: payload.candidates, t: payload.text });   // 신뢰도 등 부가정보는 중복 판단에서 제외
-    t.want = { payload, key, pair, final: isFinal, verify: verifyLang || '', rechecked: false };
+  // 확정 요청은 임시 번역과 같은 글이어도 항상 새로 보냄: 확정 때만 있는 신뢰도·대안 후보를 반영하고 보정된 원문을 받기 위함
+  function want(t, payload, isFinal) {
+    const key = JSON.stringify({ c: payload.candidates, t: payload.text, f: !!isFinal });   // 신뢰도 등 부가정보는 중복 판단에서 제외
+    t.want = { payload, key, pair, final: isFinal };
     pump(t);
   }
 
@@ -300,11 +313,7 @@
       if (w.final && t.busyKey !== w.key) t.ctrl?.abort();   // 확정 텍스트가 달라졌으면 진행 중인 요청을 버리고 다시
       return;
     }
-    if (w.key === t.doneKey) {
-      if (!w.final) return;
-      if (w.verify && t.langKnown && t.lang !== w.verify && !w.rechecked) { w.rechecked = true; t.doneKey = ''; }   // 신뢰도와 다르게 판단했으면 재확인
-      else { finish(t, false); return; }
-    }
+    if (w.key === t.doneKey) { if (w.final) finish(t, false); return; }
     if (w.key === t.failedKey) { if (w.final) finish(t, true); return; }
 
     t.busy = true; t.busyKey = w.key; t.ctrl = new AbortController();
@@ -480,7 +489,7 @@
     }
     t.final = true; syncTurn(t);
     // 마지막 임시 번역과 같은 텍스트면 새로 요청하지 않고 그 결과를 확정 (단, 신뢰도가 다른 언어를 가리키면 한 번 재확인)
-    want(t, { candidates: c, fixed, ...h.payload }, true, h.best);
+    want(t, { candidates: c, fixed, ...h.payload }, true);
   }
 
   /* ---------- 음성 인식 ---------- */
