@@ -117,10 +117,13 @@
   const SHORT = { ko: '한', zh: '中', en: 'EN' };
   const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
   const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
+  const INTERIM_MAX_WAIT_MS = 400; // 계속 갱신돼도 이 시간마다는 임시 번역 요청
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
-  // 쉬지 않고 계속 말할 때: 인식 결과가 min자를 넘으면 말하는 도중에 앞부분을 끊어 먼저 번역 (끝 keep자는 수정될 수 있어 남겨 둠)
-  const SEG = { ko: { min: 30, keep: 8 }, zh: { min: 20, keep: 3 }, en: { min: 70, keep: 18 } };
+  // 쉬지 않고 계속 말할 때: 문장이 끝난 곳(문장부호 / 한국어 종결어미)에서 앞 문장들을 먼저 확정해 번역.
+  // min = 이 길이 이상일 때만 문장 끝으로 인정, cap = 문장 끝을 못 찾아도 이 길이를 넘으면 어쩔 수 없이 구절 단위로 끊음
+  const SEG = { ko: { min: 12, cap: 80 }, zh: { min: 8, cap: 40 }, en: { min: 25, cap: 140 } };
+  const KO_END = /(?:다|요|죠|[습입십]니까)$/;
   const $ = (s) => document.querySelector(s);
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
@@ -133,7 +136,7 @@
   let cont = null;           // 쉬지 않고 이어지는 말: 이미 판단된 언어 (자연스러운 끊김이 오면 해제)
   let listening = false;
   let ttsUntil = 0;
-  let commitTimer = null, interimTimer = null;
+  let commitTimer = null, interimTimer = null, interimStart = 0;
   const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, off: 0, committed: -1, restarts: [], conf: 0, alts: [] });
   const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
@@ -320,16 +323,20 @@
     return c;
   }
 
-  // 길어진 인식 결과를 어디서 끊을지: 문장부호 > (한국어/영어) 공백 > (중국어) 글자 단위. 끝 keep자는 남김
+  // 길어진 인식 결과를 어디서 끊을지. 문장이 끝난 곳 중 가장 뒤쪽을 고름 (뒤에 다음 말이 이미 시작돼 있어야 문장 끝으로 확정)
   function findCut(text, L) {
-    const { min, keep } = SEG[L];
-    const limit = text.length - keep, floor = Math.floor(min / 2);
+    const { min, cap } = SEG[L];
+    const more = (e) => text.slice(e).trim().length > 0;
     let best = -1;
-    for (const m of text.matchAll(/[.!?。！？…,，、;；]/g)) if (m.index + 1 <= limit && m.index + 1 >= floor) best = m.index + 1;
+    for (const m of text.matchAll(/[.!?。！？…]+\s*/g)) { const e = m.index + m[0].length; if (e >= min && more(e)) best = e; }
+    if (L === 'ko') for (const m of text.matchAll(/\S+/g)) { const e = m.index + m[0].length; if (e >= min && KO_END.test(m[0]) && more(e)) best = Math.max(best, e); }
     if (best > 0) return best;
-    if (L === 'zh') return limit >= floor ? limit : -1;
-    const sp = text.lastIndexOf(' ', limit);
-    return sp >= floor ? sp + 1 : -1;
+    if (text.length < cap) return -1;                 // 아직 문장이 안 끝났으면 더 기다림
+    for (const m of text.matchAll(/[,，、;；]\s*/g)) { const e = m.index + m[0].length; if (e >= min && more(e)) best = e; }
+    if (best > 0) return best;
+    if (L === 'zh') return text.length - 3;
+    const sp = text.lastIndexOf(' ', text.length - 6);
+    return sp >= min ? sp + 1 : -1;
   }
 
   // 쉬지 않고 말해 인식 결과가 길어졌으면 앞부분을 확정해 번역하고, 나머지는 다음 턴으로 이어 감
@@ -343,7 +350,7 @@
     const cut = findCut(text, L);
     const head = cut > 0 ? text.slice(0, cut).trim() : '';
     if (!head) return false;
-    clearTimeout(interimTimer); clearTimeout(commitTimer); commitTimer = null;
+    clearTimeout(interimTimer); interimTimer = null; clearTimeout(commitTimer); commitTimer = null;
     R[L].off += cut; R[L].text = text.slice(cut);
     for (const l of activeLangs()) if (l !== L) { R[l].off += R[l].text.length; R[l].text = ''; }   // 다른 인식기의 지금까지 결과는 버림
     cont = L;
@@ -388,20 +395,25 @@
       if (!commitTimer) commitTimer = setTimeout(commit, mode === 'auto' ? COMMIT_WAIT_MS : 0);
     } else {
       if (segment()) return;
-      clearTimeout(interimTimer);
-      interimTimer = setTimeout(() => {
-        if (!current) return;
-        const cc = candidates();
-        if (Object.values(cc).join('').length < 2) return;
-        want(current, { candidates: cc }, false);
-      }, DEBOUNCE_MS);
+      // 결과가 계속 갱신돼도 INTERIM_MAX_WAIT_MS마다는 반드시 임시 번역을 요청 (쉬지 않고 말할 때 언어 판단이 밀리지 않도록)
+      if (!interimTimer) interimStart = Date.now();
+      if (!interimTimer || Date.now() - interimStart < INTERIM_MAX_WAIT_MS) {
+        clearTimeout(interimTimer);
+        interimTimer = setTimeout(() => {
+          interimTimer = null;
+          if (!current) return;
+          const cc = candidates();
+          if (Object.values(cc).join('').length < 2) return;
+          want(current, { candidates: cc }, false);
+        }, DEBOUNCE_MS);
+      }
     }
   }
 
   function commit() {
     clearTimeout(commitTimer); commitTimer = null;
     cont = null;
-    clearTimeout(interimTimer);
+    clearTimeout(interimTimer); interimTimer = null;
     const c = candidates();
     const h = hints(c);
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
