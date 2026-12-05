@@ -2,12 +2,13 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>한·영·중 동시통역</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>한·중 동시통역</title>
 <style>
   :root {
     --bg: #0f1115; --panel: #171a21; --line: #272b36; --text: #e8eaf0; --muted: #8b91a1;
-    --accent: #5b9dff; --live: #f5b84b; --danger: #ff5d5d;
+    --ko: #5b9dff; --ko-bg: #162338; --zh: #4cc38a; --zh-bg: #14291f;
+    --live: #f5b84b; --danger: #ff5d5d;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
@@ -17,315 +18,347 @@
     display: flex; flex-direction: column;
   }
   header {
-    display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center;
-    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+    padding: 12px 18px; border-bottom: 1px solid var(--line);
   }
-  h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   .grow { flex: 1; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .seg button {
-    background: transparent; color: var(--muted); border: 0; padding: 8px 14px; font-size: 14px; cursor: pointer;
-  }
+  .seg button { background: transparent; color: var(--muted); border: 0; padding: 7px 13px; font-size: 13px; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--line); }
-  .seg button[aria-pressed="true"] { background: var(--accent); color: #07111f; font-weight: 650; }
+  .seg button[aria-pressed="true"] { background: #2a3142; color: var(--text); font-weight: 650; }
   label.sel { font-size: 13px; color: var(--muted); display: inline-flex; gap: 8px; align-items: center; }
-  select {
+  select, .ghost {
     background: var(--panel); color: var(--text); border: 1px solid var(--line);
     border-radius: 8px; padding: 7px 10px; font-size: 13px;
   }
+  .ghost { cursor: pointer; color: var(--muted); }
+  #notice { display: none; padding: 9px 18px; font-size: 13px; background: #2a1d1d; color: #ffb3b3; border-bottom: 1px solid var(--line); }
+
+  #chat { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 14px 28px; }
+  .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  .empty { color: var(--muted); text-align: center; margin-top: 18vh; line-height: 1.8; font-size: 15px; }
+  .bubble { max-width: 80%; padding: 11px 15px 13px; border-radius: 16px; border: 1px solid transparent; }
+  .bubble.ko { align-self: flex-start; background: var(--ko-bg); border-color: #22406b; border-bottom-left-radius: 4px; }
+  .bubble.zh { align-self: flex-end; background: var(--zh-bg); border-color: #21573d; border-bottom-right-radius: 4px; }
+  .bubble.live { border-style: dashed; border-color: var(--live); }
+  .tag { font-size: 11px; font-weight: 600; margin-bottom: 4px; letter-spacing: .02em; }
+  .ko .tag { color: var(--ko); } .zh .tag { color: var(--zh); }
+  .orig { font-size: 14px; color: var(--muted); line-height: 1.5; word-break: break-word; }
+  .tr { font-size: 21px; line-height: 1.5; margin-top: 6px; word-break: break-word; }
+  .tr.wait { color: var(--muted); }
+  .dots::after { content: "…"; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+
+  footer {
+    border-top: 1px solid var(--line); padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    display: flex; gap: 10px; align-items: center; background: var(--panel);
+  }
   #mic {
-    display: inline-flex; align-items: center; gap: 8px;
-    background: var(--accent); color: #07111f; border: 0; border-radius: 999px;
-    padding: 10px 20px; font-size: 15px; font-weight: 650; cursor: pointer;
+    flex: none; display: inline-flex; align-items: center; gap: 8px;
+    background: var(--ko); color: #07111f; border: 0; border-radius: 999px;
+    padding: 12px 22px; font-size: 15px; font-weight: 700; cursor: pointer;
   }
   #mic.on { background: var(--danger); color: #fff; }
   #mic .dot { width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
-  #mic.on .dot { animation: pulse 1s infinite; }
-  @keyframes pulse { 50% { opacity: .25; } }
-  #notice { display: none; padding: 9px 20px; font-size: 13px; background: #2a1d1d; color: #ffb3b3; border-bottom: 1px solid var(--line); }
-  main {
-    flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--line);
-  }
-  .panel { background: var(--bg); display: flex; flex-direction: column; min-height: 0; }
-  .panel h2 {
-    margin: 0; padding: 12px 18px; font-size: 13px; font-weight: 600; color: var(--muted);
-    display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); background: var(--panel);
-  }
-  .panel.src h2 { color: var(--accent); }
-  .badge { font-size: 11px; border: 1px solid currentColor; border-radius: 999px; padding: 1px 8px; display: none; }
-  .panel.src .badge { display: inline-block; }
-  .lines { flex: 1; overflow-y: auto; padding: 14px 18px 40px; }
-  .line { font-size: 21px; line-height: 1.5; margin: 0 0 14px; color: var(--text); word-break: break-word; }
-  .line.live { color: var(--live); }
-  .line.pending { color: var(--muted); }
-  .line.other { opacity: .55; }
-  .empty { color: var(--muted); font-size: 14px; padding-top: 8px; }
-  footer { border-top: 1px solid var(--line); padding: 10px 20px; display: flex; gap: 10px; background: var(--panel); }
+  #mic.on .dot { animation: blink 1s infinite; }
   footer input {
-    flex: 1; background: var(--bg); color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: 10px 12px; font-size: 15px;
+    flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 12px; padding: 11px 13px; font-size: 15px;
   }
-  footer button {
-    background: transparent; color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: 0 16px; font-size: 14px; cursor: pointer;
-  }
-  @media (max-width: 800px) {
-    main { grid-template-columns: 1fr; grid-auto-rows: minmax(0, 1fr); }
-    .line { font-size: 18px; }
-  }
+  footer .send { flex: none; background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 11px 16px; font-size: 14px; cursor: pointer; }
+  @media (max-width: 600px) { .bubble { max-width: 92%; } .tr { font-size: 19px; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>🌐 한·영·중 동시통역</h1>
-  <div class="seg" role="group" aria-label="말하는 언어" id="srcSeg">
-    <button data-lang="ko" aria-pressed="true">한국어로 말하기</button>
-    <button data-lang="en" aria-pressed="false">Speak English</button>
-    <button data-lang="zh" aria-pressed="false">说中文</button>
+  <h1>🌐 한·중 동시통역</h1>
+  <div class="seg" role="group" aria-label="인식 모드" id="modeSeg">
+    <button data-mode="auto" aria-pressed="true" title="한국어/중국어를 자동으로 판단">자동 감지</button>
+    <button data-mode="ko" aria-pressed="false">한국어만</button>
+    <button data-mode="zh" aria-pressed="false">中文만</button>
   </div>
-  <button id="mic" type="button"><span class="dot"></span><span id="micLabel">통역 시작</span></button>
   <div class="grow"></div>
-  <label class="sel">음성 출력
-    <select id="tts">
-      <option value="">끔</option>
-      <option value="ko">한국어</option>
-      <option value="en">English</option>
-      <option value="zh">中文</option>
-    </select>
+  <label class="sel">번역 읽어주기
+    <select id="tts"><option value="">끔</option><option value="on">켬 (이어폰 권장)</option></select>
   </label>
-  <button id="clear" class="seg" style="background:transparent;color:var(--muted);padding:8px 14px;cursor:pointer;font-size:13px" type="button">기록 지우기</button>
+  <button id="clear" class="ghost" type="button">대화 지우기</button>
 </header>
 <div id="notice"></div>
 
-<main>
-  <section class="panel" data-lang="ko"><h2>한국어 <span class="badge">원문</span></h2><div class="lines"></div></section>
-  <section class="panel" data-lang="en"><h2>English <span class="badge">원문</span></h2><div class="lines"></div></section>
-  <section class="panel" data-lang="zh"><h2>中文 <span class="badge">原文</span></h2><div class="lines"></div></section>
-</main>
+<div id="chat"><div class="wrap" id="list"></div></div>
 
 <footer>
-  <input id="typed" type="text" placeholder="마이크 대신 직접 입력해도 통역됩니다 (Enter)" autocomplete="off">
-  <button id="send" type="button">보내기</button>
+  <button id="mic" type="button"><span class="dot"></span><span id="micLabel">말하기 시작</span></button>
+  <input id="typed" type="text" placeholder="직접 입력도 가능 (한국어/中文) · Enter" autocomplete="off">
+  <button id="send" class="send" type="button">보내기</button>
 </footer>
 
 <script>
 (() => {
-  const LANGS = {
-    ko: { code: 'ko-KR', speak: 'ko-KR', hint: '말씀해 주세요…' },
-    en: { code: 'en-US', speak: 'en-US', hint: 'Speak now…' },
-    zh: { code: 'zh-CN', speak: 'zh-CN', hint: '请说话…' },
-  };
-  const $ = (s, r = document) => r.querySelector(s);
-  const panels = Object.fromEntries([...document.querySelectorAll('.panel')].map((p) => [p.dataset.lang, p]));
-  const noticeEl = $('#notice');
+  const LABEL = { ko: '한국어', zh: '中文' };
+  const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
+  const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
+  const $ = (s) => document.querySelector(s);
+  const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
-  let source = localStorage.getItem('src') || 'ko';
-  let listening = false;
-  let rec = null;
-  let segments = [];           // { id, src, text:{ko,en,zh}, final, req, applied }
-  let current = null;          // 진행 중(미확정) 구간
-  let interimTimer = null;
-  let interimAbort = null;
-  let lastTranslatedInterim = '';
+  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh
   let accessCode = localStorage.getItem('accessCode') || '';
-  let nextId = 1;
+  let turns = [];            // { id, lang, original, translation, ready, final, req, applied }
+  let current = null;        // 말하는 중인 턴
+  let listening = false;
+  let ttsUntil = 0;
+  let commitTimer = null, interimTimer = null, interimAbort = null, lastInterimKey = '';
+  const R = { ko: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] },
+              zh: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] } };
+  const nodes = new Map();
 
-  function notice(msg) {
-    noticeEl.textContent = msg || '';
-    noticeEl.style.display = msg ? 'block' : 'none';
+  const notice = (m) => { noticeEl.textContent = m || ''; noticeEl.style.display = m ? 'block' : 'none'; };
+  const activeLangs = () => (mode === 'auto' ? ['ko', 'zh'] : [mode]);
+  const muted = () => speechSynthesis.speaking || Date.now() < ttsUntil;
+
+  /* ---------- 저장/불러오기 ---------- */
+  function save() {
+    const keep = turns.filter((t) => t.final && t.original).slice(-300)
+      .map(({ id, lang, original, translation }) => ({ id, lang, original, translation }));
+    try { localStorage.setItem('chat-v2', JSON.stringify(keep)); } catch {}
   }
+  try {
+    turns = (JSON.parse(localStorage.getItem('chat-v2') || '[]')).map((t) => ({ ...t, ready: true, final: true, req: 0, applied: 0 }));
+  } catch { turns = []; }
 
   /* ---------- 렌더링 ---------- */
-  function render() {
-    for (const lang of Object.keys(LANGS)) {
-      const box = $('.lines', panels[lang]);
-      const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-      box.textContent = '';
-      if (!segments.length) {
-        const e = document.createElement('div');
-        e.className = 'empty';
-        e.textContent = lang === 'ko' ? '여기에 한국어 통역이 표시됩니다.' : lang === 'en' ? 'English interpretation appears here.' : '这里显示中文口译。';
-        box.appendChild(e);
-      }
-      for (const s of segments) {
-        const p = document.createElement('p');
-        const t = s.text[lang];
-        p.className = 'line' + (s.final ? '' : ' live') + (!t ? ' pending' : '');
-        p.textContent = t || '…';
-        box.appendChild(p);
-      }
-      if (stick) box.scrollTop = box.scrollHeight;
+  function nearBottom() { return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 120; }
+
+  function fillNode(el, t) {
+    el.className = `bubble ${t.lang}${t.final ? '' : ' live'}`;
+    el.textContent = '';
+    const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = LABEL[t.lang];
+    el.appendChild(tag);
+    if (t.original) { const o = document.createElement('div'); o.className = 'orig'; o.textContent = t.original; el.appendChild(o); }
+    const tr = document.createElement('div');
+    if (t.translation) { tr.className = 'tr'; tr.textContent = t.translation; }
+    else { tr.className = 'tr wait'; tr.innerHTML = t.original ? '<span class="dots"></span>' : '듣는 중<span class="dots"></span>'; }
+    el.appendChild(tr);
+  }
+
+  function syncTurn(t) {
+    const stick = nearBottom();
+    let el = nodes.get(t.id);
+    if (!el) {
+      list.querySelector('.empty')?.remove();
+      el = document.createElement('div'); nodes.set(t.id, el); list.appendChild(el);
     }
-    for (const [lang, el] of Object.entries(panels)) el.classList.toggle('src', lang === source);
+    fillNode(el, t);
+    if (stick) chat.scrollTop = chat.scrollHeight;
   }
 
-  /* ---------- 번역 ---------- */
-  function contextFor(seg) {
-    return segments.filter((s) => s.final && s !== seg && s.src === seg.src).slice(-3).map((s) => s.text[s.src]);
+  function renderAll() {
+    list.textContent = ''; nodes.clear();
+    if (!turns.length) {
+      const e = document.createElement('div'); e.className = 'empty';
+      e.innerHTML = '아래 <b>말하기 시작</b>을 누르고<br>한국어 또는 中文로 이야기해 보세요.<br>어느 언어인지 자동으로 판단해 상대 언어로 통역해 드려요.';
+      list.appendChild(e); return;
+    }
+    turns.forEach(syncTurn);
+    chat.scrollTop = chat.scrollHeight;
   }
 
-  async function translate(seg, isFinal) {
-    const text = seg.text[seg.src].trim();
-    if (!text) return;
-    const req = ++seg.req;
+  function removeTurn(t) {
+    turns = turns.filter((x) => x !== t);
+    nodes.get(t.id)?.remove(); nodes.delete(t.id);
+    if (!turns.length) renderAll();
+  }
+
+  function newTurn() {
+    const t = { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), lang: activeLangs()[0], original: '', translation: '', ready: false, final: false, req: 0, applied: 0 };
+    turns.push(t);
+    return t;
+  }
+
+  /* ---------- 번역 요청 ---------- */
+  const contextFor = (t) => turns.filter((x) => x !== t && x.final && x.original).slice(-6).map((x) => ({ lang: x.lang, text: x.original }));
+
+  async function translate(t, payload, isFinal) {
+    const req = ++t.req;
     let signal;
-    if (!isFinal) {
-      interimAbort?.abort();
-      interimAbort = new AbortController();
-      signal = interimAbort.signal;
-    }
+    if (!isFinal) { interimAbort?.abort(); interimAbort = new AbortController(); signal = interimAbort.signal; }
     try {
       const r = await fetch('/api/translate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-        body: JSON.stringify({ text, source: seg.src, context: contextFor(seg) }),
+        body: JSON.stringify({ ...payload, context: contextFor(t) }),
         signal,
       });
       if (r.status === 401) {
         const code = prompt('접속 코드를 입력하세요');
-        if (code) { accessCode = code; localStorage.setItem('accessCode', code); return translate(seg, isFinal); }
-        notice('접속 코드가 필요합니다.');
-        return;
+        if (code) { accessCode = code; localStorage.setItem('accessCode', code); return translate(t, payload, isFinal); }
+        notice('접속 코드가 필요합니다.'); return;
       }
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || `오류 ${r.status}`);
-      if (seg.final && !isFinal) return;       // 확정 후 도착한 임시 번역은 버림
-      if (req < seg.applied) return;           // 오래된 응답 무시
-      seg.applied = req;
-      for (const l of Object.keys(LANGS)) if (l !== seg.src && data[l]) seg.text[l] = data[l];
+      if (t.final && !isFinal) return;       // 확정 후 도착한 임시 결과는 무시
+      if (req < t.applied) return;           // 오래된 응답 무시
+      t.applied = req;
       notice('');
-      render();
-      if (isFinal) speak(seg);
+      if (!data.original && isFinal) { removeTurn(t); save(); return; }   // 소음/알아들을 수 없음
+      if (data.original) { t.lang = data.lang; t.original = data.original; t.translation = data.translation; t.ready = true; }
+      syncTurn(t);
+      if (isFinal) { save(); speak(t); }
     } catch (e) {
       if (e.name === 'AbortError') return;
       notice('번역 실패: ' + e.message);
+      if (isFinal && !t.translation) { t.translation = '(번역 실패)'; syncTurn(t); }
     }
   }
 
-  function newSegment(src) {
-    const seg = { id: nextId++, src, text: { ko: '', en: '', zh: '' }, final: false, req: 0, applied: 0 };
-    segments.push(seg);
-    return seg;
-  }
-
-  function onInterim(text) {
-    if (!current) current = newSegment(source);
-    current.text[current.src] = text;
-    render();
-    clearTimeout(interimTimer);
-    interimTimer = setTimeout(() => {
-      if (current && current.text[current.src] !== lastTranslatedInterim) {
-        lastTranslatedInterim = current.text[current.src];
-        translate(current, false);
-      }
-    }, 550);
-  }
-
-  function onFinal(text) {
-    clearTimeout(interimTimer);
-    interimAbort?.abort();
-    if (!current) current = newSegment(source);
-    const seg = current;
-    current = null;
-    lastTranslatedInterim = '';
-    seg.text[seg.src] = text.trim();
-    seg.final = true;
-    render();
-    translate(seg, true);
-  }
-
-  /* ---------- 음성 출력 ---------- */
-  function speak(seg) {
-    const lang = $('#tts').value;
-    if (!lang || lang === seg.src || !seg.text[lang]) return;
-    const u = new SpeechSynthesisUtterance(seg.text[lang]);
-    u.lang = LANGS[lang].speak;
+  /* ---------- 읽어주기 ---------- */
+  function speak(t) {
+    if ($('#tts').value !== 'on' || !t.translation) return;
+    const u = new SpeechSynthesisUtterance(t.translation);
+    u.lang = SPEAK_LANG[t.lang === 'ko' ? 'zh' : 'ko'];
+    u.onend = u.onerror = () => { ttsUntil = Date.now() + 700; };
     speechSynthesis.speak(u);
+  }
+
+  /* ---------- 인식 결과 → 턴 ---------- */
+  function candidates() {
+    const c = {};
+    for (const l of activeLangs()) if (R[l].text.trim()) c[l] = R[l].text.trim();
+    return c;
+  }
+
+  function onRecChange() {
+    const c = candidates();
+    if (!Object.keys(c).length) return;
+    if (!current) current = newTurn();
+    if (mode !== 'auto') { current.lang = mode; current.original = c[mode] || ''; }   // 고정 모드는 원문 바로 표시
+    syncTurn(current);
+
+    if (activeLangs().some((l) => R[l].fin)) {
+      if (!commitTimer) commitTimer = setTimeout(commit, mode === 'auto' ? 450 : 0);   // 두 인식기의 최종 결과를 잠깐 기다림
+    } else {
+      clearTimeout(interimTimer);
+      interimTimer = setTimeout(() => {
+        const cc = candidates(), key = JSON.stringify(cc);
+        if (!current || !Object.keys(cc).length || key === lastInterimKey) return;
+        lastInterimKey = key;
+        translate(current, { candidates: cc }, false);
+      }, 450);
+    }
+  }
+
+  function commit() {
+    clearTimeout(commitTimer); commitTimer = null;
+    clearTimeout(interimTimer); interimAbort?.abort(); lastInterimKey = '';
+    const c = candidates();
+    for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
+      R[l].committed = Math.max(R[l].committed, R[l].cur);
+      R[l].text = ''; R[l].fin = false;
+    }
+    const t = current; current = null;
+    if (!t) return;
+    if (!Object.keys(c).length) { removeTurn(t); return; }
+    t.final = true; syncTurn(t);
+    translate(t, { candidates: c }, true);
   }
 
   /* ---------- 음성 인식 ---------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) notice('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Edge를 사용하거나, 아래 입력창으로 테스트하세요.');
+  if (!SR) notice('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Edge를 사용하거나, 아래 입력창으로 사용해 보세요.');
 
-  function startRec() {
-    if (!SR) return;
-    const me = (rec = new SR());
-    rec.lang = LANGS[source].code;
-    rec.continuous = true;
-    rec.interimResults = true;
+  function startRec(lang) {
+    const st = R[lang];
+    const rec = new SR();
+    st.rec = rec; st.cur = -1; st.committed = -1; st.text = ''; st.fin = false;
+    rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true;
     rec.onresult = (ev) => {
-      if (rec !== me) return;
-      let interim = '';
+      if (st.rec !== rec) return;
+      if (muted()) { st.committed = Math.max(st.committed, ev.results.length - 1); return; }   // 읽어주는 소리는 무시
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const res = ev.results[i];
-        if (res.isFinal) onFinal(res[0].transcript);
-        else interim += res[0].transcript;
+        if (i <= st.committed) continue;
+        st.cur = i; st.text = ev.results[i][0].transcript;
+        if (ev.results[i].isFinal) st.fin = true;
       }
-      if (interim.trim()) onInterim(interim);
+      onRecChange();
     };
     rec.onerror = (e) => {
+      if (st.rec !== rec) return;
       if (e.error === 'no-speech' || e.error === 'aborted') return;
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        notice('마이크 권한이 필요합니다. 주소창의 마이크 권한을 허용해 주세요.');
-      } else {
-        notice('음성 인식 오류: ' + e.error);
-      }
-      setListening(false);
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') notice('마이크 권한이 필요합니다. 주소창의 마이크 권한을 허용해 주세요.');
+      else if (e.error === 'language-not-supported') notice(`${LABEL[lang]} 음성 인식을 지원하지 않는 브라우저입니다.`);
+      else notice('음성 인식 오류: ' + e.error);
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') setListening(false);
     };
-    rec.onend = () => { if (listening && rec === me) { try { startRec(); } catch {} } };   // 침묵 후 자동 종료 시 재시작
-    rec.start();
+    rec.onend = () => {
+      if (!listening || st.rec !== rec) return;
+      const now = Date.now();
+      st.restarts = st.restarts.filter((x) => now - x < 5000); st.restarts.push(now);
+      if (st.restarts.length >= 5) return thrash(lang);          // 인식기들이 서로 끊는 경우 보호
+      setTimeout(() => { if (listening && st.rec === rec) { try { startRec(lang); } catch {} } }, 250);
+    };
+    try { rec.start(); } catch (e) { notice('음성 인식을 시작하지 못했습니다: ' + e.message); }
   }
+
+  function thrash(lang) {
+    if (mode === 'auto') {
+      notice('이 브라우저에서는 한국어·중국어 동시 인식이 안정적이지 않아 "한국어만" 모드로 바꿨어요. 상단에서 언어를 직접 선택해 사용해 주세요.');
+      setMode('ko');
+    } else {
+      notice('음성 인식이 계속 끊겨서 중지했어요. 다시 시도해 주세요.');
+      setListening(false);
+    }
+  }
+
+  function stopRecs() {
+    for (const l of ['ko', 'zh']) {
+      const rec = R[l].rec; R[l].rec = null; R[l].restarts = [];
+      try { rec?.abort(); } catch {}
+    }
+  }
+  function startRecs() { for (const l of activeLangs()) startRec(l); }
 
   function setListening(on) {
     listening = on;
     $('#mic').classList.toggle('on', on);
-    $('#micLabel').textContent = on ? '통역 중지' : '통역 시작';
-    if (!on) {
-      const r = rec; rec = null;
-      try { r?.abort(); } catch {}
-      if (current && current.text[current.src].trim()) onFinal(current.text[current.src]);
-    }
+    $('#micLabel').textContent = on ? '중지' : '말하기 시작';
+    if (on) startRecs();
+    else { if (current) commit(); stopRecs(); }
   }
 
+  function setMode(m) {
+    mode = m; localStorage.setItem('mode', m);
+    document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
+    if (listening) { if (current) commit(); stopRecs(); startRecs(); }
+  }
+
+  /* ---------- UI ---------- */
   $('#mic').addEventListener('click', () => {
     if (!SR) return;
     notice('');
-    if (listening) return setListening(false);
-    setListening(true);
-    startRec();
+    setListening(!listening);
+  });
+  document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('#clear').addEventListener('click', () => {
+    if (turns.length && !confirm('대화 기록을 모두 지울까요?')) return;
+    interimAbort?.abort(); speechSynthesis.cancel();
+    current = null; turns = []; save(); renderAll();
   });
 
-  /* ---------- UI ---------- */
-  function setSource(lang) {
-    source = lang;
-    localStorage.setItem('src', lang);
-    document.querySelectorAll('#srcSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
-    if (listening) {            // 언어가 바뀌면 인식기를 새 언어로 재시작
-      if (current && current.text[current.src].trim()) onFinal(current.text[current.src]);
-      current = null;
-      const r = rec; rec = null;
-      listening = false; try { r?.abort(); } catch {} listening = true;
-      startRec();
-    }
-    render();
-  }
-  document.querySelectorAll('#srcSeg button').forEach((b) => b.addEventListener('click', () => setSource(b.dataset.lang)));
-
-  $('#clear').addEventListener('click', () => { segments = []; current = null; speechSynthesis.cancel(); render(); });
-
   function sendTyped() {
-    const el = $('#typed');
-    const text = el.value.trim();
+    const el = $('#typed'), text = el.value.trim();
     if (!text) return;
     el.value = '';
-    current = newSegment(source);
-    current.text[source] = text;
-    onFinal(text);
+    const t = newTurn();
+    t.final = true; t.original = text;
+    syncTurn(t);
+    translate(t, { text }, true);
   }
   $('#send').addEventListener('click', sendTyped);
   $('#typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendTyped(); });
 
-  setSource(source);
+  setMode(mode);
+  renderAll();
 })();
 </script>
 </body>
