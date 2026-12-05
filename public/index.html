@@ -115,8 +115,9 @@
   const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
   const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
   const LATE_MS = 2000;           // 확정 직후 이 시간 안에 처음부터 확정 상태로 도착하는 "조용했던 인식기"의 결과는 뒤늦은 잔여 결과로 보고 무시
-  const INTERIM_MAX_WAIT_MS = 400; // 계속 갱신돼도 이 시간마다는 임시 번역 요청
-  const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
+  const INTERIM_MAX_WAIT_MS = 1800; // 계속 갱신돼도 이 시간마다는 임시 번역 요청 (너무 자주 보내면 API 요청 한도에 걸려 번역이 통째로 멈춤)
+  const FIRST_WAIT_MS = 700;      // 새 말이 시작된 뒤 첫 임시 번역까지 최대 대기
+  const DEBOUNCE_MS = 500;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
   // 쉬지 않고 계속 말할 때: 문장이 끝난 곳(문장부호 / 한국어 종결어미)에서 앞 문장들을 먼저 확정해 번역.
   // 쉬는 틈이 있으면 브라우저가 알아서 확정하므로, 이 기능은 정말 오래 쉬지 않고 말할 때만 작동하도록 기준을 높게 잡음.
@@ -262,23 +263,27 @@
 
   // 응답 형식: 1행 언어코드 / 2행 번역 / (확정 요청만) 3행 보정된 원문 또는 '='
   function applyPartial(t, w, buf, end) {
-    // 임시 번역이 이미 보이는 말풍선의 확정 요청은, 글이 줄었다 늘었다 깜빡이지 않도록 끝까지 받은 뒤 한 번에 교체
-    if (w.final && t.translation && !end) return;
     const i = buf.indexOf('\n');
     let lang, tr = '', fix = '';
-    const norm = (x) => x.toLowerCase().replace(/[^a-z]/g, '');     // 모델이 따옴표 등을 섞어도 언어 코드만 취함
-    if (i < 0) { if (!end) return; lang = norm(buf); }
-    else {
-      lang = norm(buf.slice(0, i));
-      if (lang === 'ko' || lang === w.pair) ({ tr, fix } = splitBody(buf.slice(i + 1), lang, lang === 'ko' ? w.pair : 'ko', w.final && !w.payload.text));
-    }
+    // 모델이 따옴표·"Korean"·"Chinese" 등으로 써도 언어 코드로 인식
+    const norm = (x) => { const v = x.toLowerCase().replace(/[^a-z]/g, ''); return v === 'none' ? 'none' : v.startsWith('ko') ? 'ko' : (v.startsWith('zh') || v.startsWith('ch') || v.startsWith('cn') || v.startsWith('man')) ? w.pair : v; };
+    const first = i < 0 ? buf : buf.slice(0, i);
+    if (i < 0 && !end && first.trim().length <= 4) return;        // 아직 언어 코드가 다 오지 않음
+    lang = norm(first);
+    if (lang !== 'ko' && lang !== w.pair && lang !== 'none' && first.trim().length > 4) {
+      // 1행에 언어 코드 없이 바로 번역문이 온 경우: 입력 글자 종류로 말한 언어를 추정해 통째로 번역문으로 사용
+      const src = Object.values(w.payload.candidates || {})[0] || w.payload.text || '';
+      lang = scriptOf(src) === 'zh' ? w.pair : 'ko';
+      ({ tr, fix } = splitBody(buf, lang, lang === 'ko' ? w.pair : 'ko', false));
+    } else if (i >= 0 && (lang === 'ko' || lang === w.pair)) ({ tr, fix } = splitBody(buf.slice(i + 1), lang, lang === 'ko' ? w.pair : 'ko', false));
     if (lang === 'none') { t.noise = true; return; }
     if (lang !== 'ko' && lang !== w.pair) return;
     // 번역은 반드시 도착어(한국어→중국어, 중국어→한국어) 글자여야 함. 영어 등 엉뚱한 언어면 화면에 내보내지 않음 (확정 요청이면 다시 요청)
     if (tr && wrongLang(tr, lang === 'ko' ? 'zh' : 'ko')) { if (end) w.bad = true; tr = ''; }   // 스트리밍 중에는 글이 더 와야 판단 가능하므로 일단 보류
     t.noise = false; t.lang = lang; t.langKnown = true; t.to = lang === 'ko' ? w.pair : 'ko';
     t.original = originalFor(t, w, lang);
-    if (tr) t.translation = tr.trimEnd();       // 새 글자가 도착하기 전까지는 이전 번역 유지 (깜빡임 방지)
+    // 새 요청의 번역이 이전 번역보다 짧은 동안(스트리밍 초반)에는 이전 번역을 유지해 깜빡임 방지, 끝까지 받으면 교체
+    if (tr && (end || !t.translation || tr.length >= t.translation.length)) t.translation = tr.trimEnd();
     // 모델이 문맥으로 바로잡은 원문(오인식 보정)을 화면에 보여줌. 인식된 그대로의 글은 말풍선에 마우스를 올리면 확인 가능
     if (end && w.final && fix && fix !== '=' && t.original) {
       const a = t.original.length, b = fix.length;
@@ -300,8 +305,10 @@
       throw new Error('접속 코드가 필요합니다.');
     }
     if (!r.ok) {
-      let m = ''; try { m = (await r.json()).error; } catch {}
-      throw new Error(m || `오류 ${r.status}`);
+      let m = '', up = 0; try { const j = await r.json(); m = j.error; up = j.upstream || 0; } catch {}
+      const err = new Error(m || `오류 ${r.status}`);
+      err.retryable = [429, 500, 502, 503, 504, 529].includes(up) || (!up && r.status >= 503);   // 키/모델 설정 오류(400·401·404)는 재시도해도 소용없음
+      throw err;
     }
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = '';
@@ -329,7 +336,8 @@
   // 확정 요청은 임시 번역과 같은 글이어도 항상 새로 보냄: 확정 때만 있는 신뢰도·대안 후보를 반영하고 보정된 원문을 받기 위함
   function want(t, payload, isFinal) {
     const key = JSON.stringify({ c: payload.candidates, t: payload.text, f: !!isFinal });   // 신뢰도 등 부가정보는 중복 판단에서 제외
-    t.want = { payload, key, pair, final: isFinal };
+    const textKey = JSON.stringify({ c: payload.candidates, t: payload.text });
+    t.want = { payload, key, textKey, pair, final: isFinal };
     pump(t);
   }
 
@@ -337,22 +345,32 @@
     const w = t.want;
     if (!w || t.finished) return;
     if (t.busy) {
-      if (w.final && t.busyKey !== w.key) t.ctrl?.abort();   // 확정 텍스트가 달라졌으면 진행 중인 요청을 버리고 다시
+      if (w.final && t.busyKey !== w.key && t.busyTextKey !== w.textKey) t.ctrl?.abort();   // 확정 텍스트가 달라졌으면 진행 중인 요청을 버리고 다시 (같은 글을 이미 번역 중이면 끝까지 기다렸다 그 결과 사용)
       return;
     }
     if (w.key === t.doneKey) { if (w.final) finish(t, false); return; }
+    // 확정 텍스트가 이미 번역된 임시 요청과 같으면 다시 요청하지 않고 바로 확정 (요청 수·대기 시간 절약)
+    if (w.final && w.textKey === t.doneTextKey && t.translation) { dlog('API skip final (same text already translated)'); finish(t, false); return; }
     if (w.key === t.failedKey) { if (w.final) finish(t, true); return; }
 
-    t.busy = true; t.busyKey = w.key; t.ctrl = new AbortController();
+    t.busy = true; t.busyKey = w.key; t.busyTextKey = w.textKey; t.ctrl = new AbortController();
     dlog('API →', w.final ? 'final' : 'interim', clip(t.id.slice(-4)), clip(JSON.stringify(w.payload.candidates || w.payload.text)));
     let result = '';
     try {
-      result = await run(t, w, t.ctrl.signal);
+      for (let attempt = 0; ; attempt++) {
+        try { result = await run(t, w, t.ctrl.signal); break; }
+        catch (e) {                                  // 일시적 오류(요청 한도 429, 과부하 529, 서버 오류)는 잠깐 쉬었다 자동 재시도
+          if (!e.retryable || attempt >= 2 || e.name === 'AbortError') throw e;
+          dlog('API ✗ transient', e.message, '→ retry in', 700 * (attempt + 1) + 'ms');
+          await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+          if (t.ctrl.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        }
+      }
       if (result === 'bad') {                       // 도착어가 아닌 언어(영어 등)로 번역됨: 한 번 다시 요청, 그래도 틀리면 영어를 보여주지 않고 실패 처리 (앞서 보이던 임시 번역은 유지)
         if (!w.retried) { dlog('API ✗ wrong-language output → retry'); w.retried = true; w.bad = false; }
         else { dlog('API ✗ wrong-language output twice'); t.failedKey = w.key; }
       }
-      if (result === 'ok') { t.doneKey = w.key; notice(''); dlog('API ✓', w.final ? 'final' : 'interim', clip(t.translation)); }
+      if (result === 'ok') { t.doneKey = w.key; t.doneTextKey = w.textKey; notice(''); dlog('API ✓', w.final ? 'final' : 'interim', clip(t.translation)); }
     } catch (e) {
       dlog('API ✗', e.name === 'AbortError' ? 'aborted' : e.message);
       if (e.name !== 'AbortError') { t.failedKey = w.key; notice('번역 실패: ' + e.message); }
@@ -483,7 +501,7 @@
       if (segment()) return;
       // 결과가 계속 갱신돼도 INTERIM_MAX_WAIT_MS마다는 반드시 임시 번역을 요청 (쉬지 않고 말할 때 언어 판단이 밀리지 않도록)
       if (!interimTimer) interimStart = Date.now();
-      if (!interimTimer || Date.now() - interimStart < INTERIM_MAX_WAIT_MS) {
+      if (!interimTimer || Date.now() - interimStart < (current.want ? INTERIM_MAX_WAIT_MS : FIRST_WAIT_MS)) {   // 턴의 첫 임시 번역은 빨리, 이후는 요청 한도를 아끼려고 느긋하게
         clearTimeout(interimTimer);
         interimTimer = setTimeout(() => {
           interimTimer = null;
