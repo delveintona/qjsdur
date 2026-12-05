@@ -99,16 +99,18 @@
   const LABEL = { ko: '한국어', zh: '中文' };
   const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
   const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN' };
+  const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
+  const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
   const $ = (s) => document.querySelector(s);
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
   let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh
   let accessCode = localStorage.getItem('accessCode') || '';
-  let turns = [];            // { id, lang, original, translation, ready, final, req, applied }
+  let turns = [];
   let current = null;        // 말하는 중인 턴
   let listening = false;
   let ttsUntil = 0;
-  let commitTimer = null, interimTimer = null, interimAbort = null, lastInterimKey = '';
+  let commitTimer = null, interimTimer = null;
   const R = { ko: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] },
               zh: { rec: null, text: '', fin: false, cur: -1, committed: -1, restarts: [] } };
   const nodes = new Map();
@@ -119,12 +121,16 @@
 
   /* ---------- 저장/불러오기 ---------- */
   function save() {
-    const keep = turns.filter((t) => t.final && t.original).slice(-300)
+    const keep = turns.filter((t) => t.finished && t.original).slice(-300)
       .map(({ id, lang, original, translation }) => ({ id, lang, original, translation }));
     try { localStorage.setItem('chat-v2', JSON.stringify(keep)); } catch {}
   }
+  function blankTurn(extra) {
+    return { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), lang: 'ko', original: '', translation: '',
+      final: false, finished: false, langKnown: false, want: null, busy: false, busyKey: '', ctrl: null, doneKey: '', failedKey: '', ...extra };
+  }
   try {
-    turns = (JSON.parse(localStorage.getItem('chat-v2') || '[]')).map((t) => ({ ...t, ready: true, final: true, req: 0, applied: 0 }));
+    turns = JSON.parse(localStorage.getItem('chat-v2') || '[]').map((t) => blankTurn({ ...t, final: true, finished: true, langKnown: true }));
   } catch { turns = []; }
 
   /* ---------- 렌더링 ---------- */
@@ -165,51 +171,106 @@
   }
 
   function removeTurn(t) {
+    t.ctrl?.abort();
     turns = turns.filter((x) => x !== t);
     nodes.get(t.id)?.remove(); nodes.delete(t.id);
     if (!turns.length) renderAll();
   }
 
-  function newTurn() {
-    const t = { id: String(Date.now()) + Math.random().toString(36).slice(2, 6), lang: activeLangs()[0], original: '', translation: '', ready: false, final: false, req: 0, applied: 0 };
+  function newTurn(extra) {
+    const t = blankTurn({ lang: activeLangs()[0], ...extra });
     turns.push(t);
     return t;
   }
 
-  /* ---------- 번역 요청 ---------- */
-  const contextFor = (t) => turns.filter((x) => x !== t && x.final && x.original).slice(-6).map((x) => ({ lang: x.lang, text: x.original }));
+  /* ---------- 번역 (스트리밍) ---------- */
+  const contextFor = (t) => turns.filter((x) => x !== t && x.finished && x.original).slice(-4).map((x) => ({ lang: x.lang, text: x.original }));
 
-  async function translate(t, payload, isFinal) {
-    const req = ++t.req;
-    let signal;
-    if (!isFinal) { interimAbort?.abort(); interimAbort = new AbortController(); signal = interimAbort.signal; }
-    try {
-      const r = await fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
-        body: JSON.stringify({ ...payload, context: contextFor(t) }),
-        signal,
-      });
-      if (r.status === 401) {
-        const code = prompt('접속 코드를 입력하세요');
-        if (code) { accessCode = code; localStorage.setItem('accessCode', code); return translate(t, payload, isFinal); }
-        notice('접속 코드가 필요합니다.'); return;
-      }
-      const data = await r.json();
-      if (!r.ok) throw new Error(data.error || `오류 ${r.status}`);
-      if (t.final && !isFinal) return;       // 확정 후 도착한 임시 결과는 무시
-      if (req < t.applied) return;           // 오래된 응답 무시
-      t.applied = req;
-      notice('');
-      if (!data.original && isFinal) { removeTurn(t); save(); return; }   // 소음/알아들을 수 없음
-      if (data.original) { t.lang = data.lang; t.original = data.original; t.translation = data.translation; t.ready = true; }
-      syncTurn(t);
-      if (isFinal) { save(); speak(t); }
-    } catch (e) {
-      if (e.name === 'AbortError') return;
-      notice('번역 실패: ' + e.message);
-      if (isFinal && !t.translation) { t.translation = '(번역 실패)'; syncTurn(t); }
+  // 말하는 도중이면 인식기의 최신 원문을, 확정된 턴이면 요청 시점의 원문을 보여줌
+  function originalFor(t, w, lang) {
+    if (t === current && R[lang] && R[lang].text.trim()) return R[lang].text.trim();
+    const c = w.payload.candidates || {};
+    return w.payload.text || c[lang] || Object.values(c)[0] || t.original;
+  }
+
+  function applyPartial(t, w, buf, end) {
+    const i = buf.indexOf('\n');
+    let lang, tr;
+    if (i < 0) { if (!end) return; lang = buf.trim().toLowerCase(); tr = ''; }
+    else { lang = buf.slice(0, i).trim().toLowerCase(); tr = buf.slice(i + 1).replace(/^\s+/, ''); }
+    if (lang === 'none') { t.noise = true; return; }
+    if (lang !== 'ko' && lang !== 'zh') return;
+    t.noise = false; t.lang = lang; t.langKnown = true;
+    t.original = originalFor(t, w, lang);
+    if (tr) t.translation = tr.trimEnd();       // 새 글자가 도착하기 전까지는 이전 번역 유지 (깜빡임 방지)
+    syncTurn(t);
+  }
+
+  async function run(t, w, signal) {
+    const r = await fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(accessCode ? { 'x-access-code': accessCode } : {}) },
+      body: JSON.stringify({ ...w.payload, context: contextFor(t) }),
+      signal,
+    });
+    if (r.status === 401) {
+      const code = prompt('접속 코드를 입력하세요');
+      if (code) { accessCode = code; localStorage.setItem('accessCode', code); return 'retry'; }
+      throw new Error('접속 코드가 필요합니다.');
     }
+    if (!r.ok) {
+      let m = ''; try { m = (await r.json()).error; } catch {}
+      throw new Error(m || `오류 ${r.status}`);
+    }
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      applyPartial(t, w, buf, false);
+    }
+    buf += dec.decode();
+    applyPartial(t, w, buf, true);
+    return 'ok';
+  }
+
+  function finish(t, failed) {
+    if (t.finished) return;
+    t.finished = true; t.final = true;
+    if (failed && !t.translation) t.translation = '(번역 실패)';
+    if (t.noise || (!t.original && !failed)) { removeTurn(t); return; }
+    syncTurn(t); save();
+    if (!failed) speak(t);
+  }
+
+  // 턴마다 요청은 항상 1개만 진행. 진행 중에 더 새로운 요청이 생기면 끝난 뒤 최신 것만 보냄.
+  function want(t, payload, isFinal) {
+    t.want = { payload, key: JSON.stringify(payload), final: isFinal };
+    pump(t);
+  }
+
+  async function pump(t) {
+    const w = t.want;
+    if (!w || t.finished) return;
+    if (t.busy) {
+      if (w.final && t.busyKey !== w.key) t.ctrl?.abort();   // 확정 텍스트가 달라졌으면 진행 중인 요청을 버리고 다시
+      return;
+    }
+    if (w.key === t.doneKey) { if (w.final) finish(t, false); return; }
+    if (w.key === t.failedKey) { if (w.final) finish(t, true); return; }
+
+    t.busy = true; t.busyKey = w.key; t.ctrl = new AbortController();
+    let result = '';
+    try {
+      result = await run(t, w, t.ctrl.signal);
+      if (result === 'ok') { t.doneKey = w.key; notice(''); }
+    } catch (e) {
+      if (e.name !== 'AbortError') { t.failedKey = w.key; notice('번역 실패: ' + e.message); }
+    } finally {
+      t.busy = false; t.ctrl = null;
+    }
+    pump(t);
   }
 
   /* ---------- 읽어주기 ---------- */
@@ -232,25 +293,26 @@
     const c = candidates();
     if (!Object.keys(c).length) return;
     if (!current) current = newTurn();
-    if (mode !== 'auto') { current.lang = mode; current.original = c[mode] || ''; }   // 고정 모드는 원문 바로 표시
+    if (mode !== 'auto') { current.lang = mode; current.original = c[mode] || ''; }        // 고정 모드는 원문 즉시 표시
+    else if (current.langKnown && c[current.lang]) current.original = c[current.lang];     // 언어가 판단된 뒤엔 원문을 실시간 갱신
     syncTurn(current);
 
     if (activeLangs().some((l) => R[l].fin)) {
-      if (!commitTimer) commitTimer = setTimeout(commit, mode === 'auto' ? 450 : 0);   // 두 인식기의 최종 결과를 잠깐 기다림
+      if (!commitTimer) commitTimer = setTimeout(commit, mode === 'auto' ? COMMIT_WAIT_MS : 0);
     } else {
       clearTimeout(interimTimer);
       interimTimer = setTimeout(() => {
-        const cc = candidates(), key = JSON.stringify(cc);
-        if (!current || !Object.keys(cc).length || key === lastInterimKey) return;
-        lastInterimKey = key;
-        translate(current, { candidates: cc }, false);
-      }, 450);
+        if (!current) return;
+        const cc = candidates();
+        if (Object.values(cc).join('').length < 2) return;
+        want(current, { candidates: cc }, false);
+      }, DEBOUNCE_MS);
     }
   }
 
   function commit() {
     clearTimeout(commitTimer); commitTimer = null;
-    clearTimeout(interimTimer); interimAbort?.abort(); lastInterimKey = '';
+    clearTimeout(interimTimer);
     const c = candidates();
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
       R[l].committed = Math.max(R[l].committed, R[l].cur);
@@ -260,7 +322,7 @@
     if (!t) return;
     if (!Object.keys(c).length) { removeTurn(t); return; }
     t.final = true; syncTurn(t);
-    translate(t, { candidates: c }, true);
+    want(t, { candidates: c }, true);          // 마지막 임시 번역과 같은 텍스트면 새로 요청하지 않고 그 결과를 그대로 확정
   }
 
   /* ---------- 음성 인식 ---------- */
@@ -295,12 +357,12 @@
       const now = Date.now();
       st.restarts = st.restarts.filter((x) => now - x < 5000); st.restarts.push(now);
       if (st.restarts.length >= 5) return thrash(lang);          // 인식기들이 서로 끊는 경우 보호
-      setTimeout(() => { if (listening && st.rec === rec) { try { startRec(lang); } catch {} } }, 250);
+      setTimeout(() => { if (listening && st.rec === rec) { try { startRec(lang); } catch {} } }, 150);
     };
     try { rec.start(); } catch (e) { notice('음성 인식을 시작하지 못했습니다: ' + e.message); }
   }
 
-  function thrash(lang) {
+  function thrash() {
     if (mode === 'auto') {
       notice('이 브라우저에서는 한국어·중국어 동시 인식이 안정적이지 않아 "한국어만" 모드로 바꿨어요. 상단에서 언어를 직접 선택해 사용해 주세요.');
       setMode('ko');
@@ -341,7 +403,8 @@
   document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   $('#clear').addEventListener('click', () => {
     if (turns.length && !confirm('대화 기록을 모두 지울까요?')) return;
-    interimAbort?.abort(); speechSynthesis.cancel();
+    turns.forEach((t) => t.ctrl?.abort());
+    speechSynthesis.cancel();
     current = null; turns = []; save(); renderAll();
   });
 
@@ -349,10 +412,9 @@
     const el = $('#typed'), text = el.value.trim();
     if (!text) return;
     el.value = '';
-    const t = newTurn();
-    t.final = true; t.original = text;
+    const t = newTurn({ final: true, original: text });
     syncTurn(t);
-    translate(t, { text }, true);
+    want(t, { text }, true);
   }
   $('#send').addEventListener('click', sendTyped);
   $('#typed').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) sendTyped(); });
