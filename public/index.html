@@ -139,7 +139,7 @@
   let listening = false;
   let ttsUntil = 0;
   let commitTimer = null, interimTimer = null, interimStart = 0;
-  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, off: 0, committed: -1, restarts: [], conf: 0, alts: [] });
+  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [] });
   const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
 
@@ -225,8 +225,9 @@
   function applyPartial(t, w, buf, end) {
     const i = buf.indexOf('\n');
     let lang, tr;
-    if (i < 0) { if (!end) return; lang = buf.trim().toLowerCase(); tr = ''; }
-    else { lang = buf.slice(0, i).trim().toLowerCase(); tr = buf.slice(i + 1).replace(/^\s+/, ''); }
+    const norm = (x) => x.toLowerCase().replace(/[^a-z]/g, '');     // 모델이 따옴표 등을 섞어도 언어 코드만 취함
+    if (i < 0) { if (!end) return; lang = norm(buf); tr = ''; }
+    else { lang = norm(buf.slice(0, i)); tr = buf.slice(i + 1).replace(/^\s+/, ''); }
     if (lang === 'none') { t.noise = true; return; }
     if (lang !== 'ko' && lang !== w.pair) return;
     t.noise = false; t.lang = lang; t.langKnown = true; t.to = lang === 'ko' ? w.pair : 'ko';
@@ -268,7 +269,7 @@
     if (t.finished) return;
     t.finished = true; t.final = true;
     if (failed && !t.translation) t.translation = '(번역 실패)';
-    if (t.noise || (!t.original && !failed)) { removeTurn(t); return; }
+    if ((t.noise && !t.translation) || (!t.original && !failed)) { removeTurn(t); return; }   // 이미 번역이 보이던 말풍선은 모델이 none이라 해도 지우지 않음
     syncTurn(t); save();
     if (!failed) speak(t);
   }
@@ -341,6 +342,14 @@
     return sp >= min ? sp + 1 : -1;
   }
 
+  // 인식기 L의 현재 텍스트 앞쪽 n글자를 처리 완료로 표시 (이어 붙인 앞부분 carry부터, 그다음 실제 인식 결과 순서)
+  function consume(L, n) {
+    const st = R[L], text = st.text, prefix = st.carry ? st.carry.length + (L === 'zh' ? 0 : 1) : 0;
+    if (n >= prefix) { st.done += text.slice(prefix, n); st.carry = ''; }
+    else st.carry = text.slice(n).trim();
+    st.text = text.slice(n);
+  }
+
   // 쉬지 않고 말해 인식 결과가 길어졌으면 앞부분을 확정해 번역하고, 나머지는 다음 턴으로 이어 감
   function segment() {
     const t = current;
@@ -353,8 +362,8 @@
     const head = cut > 0 ? text.slice(0, cut).trim() : '';
     if (!head) return false;
     clearTimeout(interimTimer); interimTimer = null; clearTimeout(commitTimer); commitTimer = null;
-    R[L].off += cut; R[L].text = text.slice(cut);
-    for (const l of activeLangs()) if (l !== L) { R[l].off += R[l].text.length; R[l].text = ''; }   // 다른 인식기의 지금까지 결과는 버림
+    consume(L, cut);
+    for (const l of activeLangs()) if (l !== L) consume(l, R[l].text.length);   // 다른 인식기의 지금까지 결과는 버림
     cont = L;
     current = null;
     t.original = head; t.final = true; syncTurn(t);
@@ -420,7 +429,7 @@
     const h = hints(c);
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
       R[l].committed = Math.max(R[l].committed, R[l].cur);
-      R[l].off = 0; R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
+      R[l].done = ''; R[l].carry = ''; R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
     }
     showHeard();
     const t = current; current = null;
@@ -434,6 +443,22 @@
   /* ---------- 음성 인식 ---------- */
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) notice('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Edge를 사용하거나, 아래 입력창으로 사용해 보세요.');
+
+  // 인식 결과 문자열 처리. 인식기는 확정할 때 공백/문장부호/대소문자를 고치기도 하므로, 이미 처리한 앞부분은 그런 차이를 무시하고 걷어 냄
+  const SKIP = /[\s.,!?;:'"。，、！？；：…「」『』“”‘’()（）-]/;
+  function stripDone(full, done) {
+    let i = 0, j = 0;
+    while (j < done.length) {
+      if (SKIP.test(done[j])) { j++; continue; }
+      if (i >= full.length) break;
+      if (SKIP.test(full[i])) { i++; continue; }
+      if (full[i].toLowerCase() !== done[j].toLowerCase()) break;
+      i++; j++;
+    }
+    if (done) while (i < full.length && SKIP.test(full[i])) i++;      // 처리한 문장 뒤에 남은 문장부호/공백도 걷어 냄
+    return full.slice(i);
+  }
+  const joinText = (carry, rest, lang) => (carry && rest.trim() ? carry + (lang === 'zh' ? '' : ' ') : carry) + rest;
 
   // 용어집의 이름·전문용어를 인식기에 직접 알려 줌 (브라우저가 지원할 때만: Chrome의 contextual biasing).
   // 인식 단계에서 해당 단어를 더 잘 알아듣게 되고, 이후 Claude 보정 단계도 그대로 적용됨.
@@ -450,10 +475,11 @@
     } catch {}
   }
 
-  function startRec(lang) {
+  // carry: 인식기가 확정 없이 끝나 다시 시작될 때, 아직 확정되지 않았던 앞부분 (이어 붙여서 문장이 사라지지 않게 함)
+  function startRec(lang, carry = '') {
     const st = R[lang];
     const rec = new SR();
-    st.rec = rec; st.cur = -1; st.idx = -1; st.off = 0; st.committed = -1; st.text = ''; st.fin = false; st.conf = 0; st.alts = [];
+    st.rec = rec; st.cur = -1; st.idx = -1; st.done = ''; st.carry = carry; st.committed = -1; st.text = carry; st.fin = false; st.conf = 0; st.alts = [];
     rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
     applyPhrases(rec, lang);
     rec.onresult = (ev) => {
@@ -462,8 +488,8 @@
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (i <= st.committed) continue;
         const res = ev.results[i];
-        if (i !== st.idx) { st.idx = i; st.off = 0; }       // 새 결과가 시작되면 끊은 위치 초기화
-        st.cur = i; st.text = res[0].transcript.slice(st.off);
+        if (i !== st.idx) { st.idx = i; st.done = ''; }      // 새 결과가 시작되면 끊은 위치 초기화
+        st.cur = i; st.text = joinText(st.carry, stripDone(res[0].transcript, st.done), lang);
         if (res.isFinal) {
           st.fin = true;
           st.conf = res[0].confidence || 0;                       // 확정 결과에만 신뢰도가 있음
@@ -486,7 +512,8 @@
       const now = Date.now();
       st.restarts = st.restarts.filter((x) => now - x < 5000); st.restarts.push(now);
       if (st.restarts.length >= 5) return thrash(lang);          // 인식기들이 서로 끊는 경우 보호
-      setTimeout(() => { if (listening && st.rec === rec) { try { startRec(lang); } catch {} } }, 150);
+      const pending = st.fin ? '' : st.text.trim();              // 확정 없이 끝났다면 아직 말하던 문장을 이어서 보존
+      setTimeout(() => { if (listening && st.rec === rec) { try { startRec(lang, pending); } catch {} } }, 150);
     };
     try { rec.start(); } catch (e) { notice('음성 인식을 시작하지 못했습니다: ' + e.message); }
   }
