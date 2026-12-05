@@ -1,4 +1,5 @@
-// Vercel Serverless Function: 한국어 ↔ 중국어 동시통역 (언어 자동 판단, 스트리밍 응답)
+// Vercel Edge Function: 한국어 ↔ 중국어 동시통역 (언어 자동 판단, 스트리밍 응답)
+// Edge 런타임이라 사용자와 가까운 곳에서 실행되어 서버리스 함수 홉/콜드스타트 지연이 거의 없음.
 // 환경변수: ANTHROPIC_API_KEY (필수), ANTHROPIC_MODEL (선택), ACCESS_CODE (선택)
 //
 // 요청 본문 (둘 중 하나):
@@ -11,11 +12,13 @@
 //       2행~: 상대 언어로 번역한 문장 (토큰이 생성되는 대로 바로 전송)
 //       (원문은 클라이언트가 이미 갖고 있으므로 다시 보내지 않아 지연을 줄임)
 
+export const config = { runtime: 'edge' };
+
 const NAME = { ko: 'Korean', zh: 'Mandarin Chinese (Simplified)' };
 const MAX_CHARS = 1200;
 
-const SYSTEM = `You are a simultaneous interpreter between Korean (ko) and Mandarin Chinese (zh, Simplified).
-Translate whatever the speaker said into the OTHER language (ko->zh, zh->ko), natural spoken style, as fast and concise as possible.
+const SYSTEM = `You are a simultaneous interpreter between Korean (ko) and Mandarin Chinese (zh, Simplified). Only these two languages are ever used.
+If the speaker spoke Korean, translate into Chinese. If the speaker spoke Chinese, translate into Korean. NEVER output English or any other language. Natural spoken style, as fast and concise as possible.
 Rules:
 - Input is live speech recognition and may be a partial, unfinished sentence: translate only what is there, never complete it or add anything.
 - If two transcripts are given they come from the SAME audio: one recognizer assumed Korean, the other Chinese. At most one is real speech; the other is usually phonetic gibberish. Pick the coherent one that fits the conversation.
@@ -23,30 +26,16 @@ Rules:
 - Keep names, numbers, honorific level and terms consistent with earlier conversation.
 - If nothing intelligible in Korean or Chinese was said (noise, gibberish, other languages), output only: none
 OUTPUT FORMAT (strict, nothing else):
-line 1: ko or zh (the language actually spoken) -- or none
-line 2: the translation only (no quotes, no notes)`;
+line 1: ko or zh (the language the speaker actually used), or none
+line 2: the translation only (Chinese if line 1 is ko, Korean if line 1 is zh; no quotes, no notes)`;
 
-function readBody(req) {
-  if (req.body && typeof req.body === 'object') return Promise.resolve(req.body);
-  return new Promise((resolve, reject) => {
-    let raw = '';
-    req.on('data', (c) => {
-      raw += c;
-      if (raw.length > 30000) reject(new Error('payload too large'));
-    });
-    req.on('end', () => {
-      try { resolve(JSON.parse(raw || '{}')); } catch (e) { reject(e); }
-    });
-    req.on('error', reject);
+const json = (status, obj) =>
+  new Response(JSON.stringify(obj), {
+    status,
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
-}
 
-function sendJson(res, status, obj) {
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(JSON.stringify(obj));
-}
+const plainHeaders = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' };
 
 const clean = (v) => (typeof v === 'string' ? v.trim() : '');
 
@@ -79,39 +68,29 @@ function buildUserMessage(body) {
   return { empty: true };
 }
 
-module.exports = async (req, res) => {
-  if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST only' });
+export default async function handler(request) {
+  if (request.method !== 'POST') return json(405, { error: 'POST only' });
 
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return sendJson(res, 500, { error: 'ANTHROPIC_API_KEY 환경변수가 설정되지 않았습니다.' });
+  if (!apiKey) return json(500, { error: 'ANTHROPIC_API_KEY 환경변수가 설정되지 않았습니다.' });
 
   const accessCode = process.env.ACCESS_CODE;
-  if (accessCode && req.headers['x-access-code'] !== accessCode) {
-    return sendJson(res, 401, { error: '접속 코드가 필요합니다.' });
+  if (accessCode && request.headers.get('x-access-code') !== accessCode) {
+    return json(401, { error: '접속 코드가 필요합니다.' });
   }
 
   let body;
-  try { body = await readBody(req); } catch { return sendJson(res, 400, { error: '잘못된 요청입니다.' }); }
+  try { body = await request.json(); } catch { return json(400, { error: '잘못된 요청입니다.' }); }
 
-  const built = buildUserMessage(body);
-  if (built.error) return sendJson(res, 413, { error: `문장이 너무 깁니다 (최대 ${MAX_CHARS}자).` });
+  const built = buildUserMessage(body || {});
+  if (built.error) return json(413, { error: `문장이 너무 깁니다 (최대 ${MAX_CHARS}자).` });
+  if (built.empty) return new Response('none', { status: 200, headers: plainHeaders });
 
-  const plain = (status) => {
-    res.statusCode = status;
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store, no-transform');
-    res.setHeader('X-Accel-Buffering', 'no');
-  };
-  if (built.empty) { plain(200); return res.end('none'); }
-
-  // 클라이언트가 요청을 취소하면 Anthropic 호출도 즉시 중단 (비용 절감)
-  const ac = new AbortController();
-  res.on('close', () => ac.abort());
-
+  let upstream;
   try {
-    const r = await fetch('https://api.anthropic.com/v1/messages', {
+    upstream = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
-      signal: ac.signal,
+      signal: request.signal,                    // 클라이언트가 취소하면 Anthropic 호출도 중단 (비용 절감)
       headers: {
         'content-type': 'application/json',
         'x-api-key': apiKey,
@@ -125,39 +104,51 @@ module.exports = async (req, res) => {
         messages: [{ role: 'user', content: built.msg }],
       }),
     });
-
-    if (!r.ok) {
-      const detail = await r.text();
-      console.error('Anthropic error', r.status, detail.slice(0, 500));
-      return sendJson(res, 502, { error: `번역 API 오류 (${r.status})` });
-    }
-
-    plain(200);
-    const dec = new TextDecoder();
-    let buf = '';
-    for await (const chunk of r.body) {
-      buf += dec.decode(chunk, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data) continue;
-        let ev;
-        try { ev = JSON.parse(data); } catch { continue; }
-        if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') {
-          res.write(ev.delta.text);
-        } else if (ev.type === 'error') {
-          console.error('stream error', JSON.stringify(ev).slice(0, 300));
-        }
-      }
-    }
-    res.end();
   } catch (e) {
-    if (ac.signal.aborted) return;
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     console.error(e);
-    if (!res.headersSent) return sendJson(res, 502, { error: '번역 결과를 처리하지 못했습니다.' });
-    res.end();
+    return json(502, { error: '번역 서버에 연결하지 못했습니다.' });
   }
-};
+
+  if (!upstream.ok) {
+    const detail = await upstream.text();
+    console.error('Anthropic error', upstream.status, detail.slice(0, 500));
+    return json(502, { error: `번역 API 오류 (${upstream.status})` });
+  }
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const reader = upstream.body.getReader();
+  let buf = '';
+
+  const stream = new ReadableStream({
+    async pull(controller) {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) { controller.close(); return; }
+          buf += dec.decode(value, { stream: true });
+          let out = '';
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).trim();
+            buf = buf.slice(i + 1);
+            if (!line.startsWith('data:')) continue;
+            const data = line.slice(5).trim();
+            if (!data) continue;
+            let ev;
+            try { ev = JSON.parse(data); } catch { continue; }
+            if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') out += ev.delta.text;
+            else if (ev.type === 'error') console.error('stream error', JSON.stringify(ev).slice(0, 300));
+          }
+          if (out) { controller.enqueue(enc.encode(out)); return; }
+        }
+      } catch (e) {
+        controller.close();
+      }
+    },
+    cancel() { try { reader.cancel(); } catch {} },
+  });
+
+  return new Response(stream, { status: 200, headers: plainHeaders });
+}
