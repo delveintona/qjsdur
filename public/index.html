@@ -91,7 +91,7 @@
   </div>
   <div class="grow"></div>
   <label class="sel">번역 읽어주기
-    <select id="tts"><option value="">끔</option><option value="on">켬 (이어폰 권장)</option></select>
+    <select id="tts" title="이어폰: 읽는 중에도 말을 계속 인식하고, 말하기 시작하면 읽기를 멈춤 / 스피커: 읽는 동안 인식을 잠시 멈춤(소리가 마이크로 들어가는 것 방지)"><option value="">끔</option><option value="ear">켬 (이어폰)</option><option value="spk">켬 (스피커)</option></select>
   </label>
   <button id="clear" class="ghost" type="button">대화 지우기</button>
 </header>
@@ -118,6 +118,7 @@
   const SHORT = { ko: '한', zh: '中', en: 'EN' };
   const REC_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
   const SPEAK_LANG = { ko: 'ko-KR', zh: 'zh-CN', en: 'en-US' };
+  const LATE_MS = 2000;           // 확정 직후 이 시간 안에 처음부터 확정 상태로 도착하는 "조용했던 인식기"의 결과는 뒤늦은 잔여 결과로 보고 무시
   const INTERIM_MAX_WAIT_MS = 400; // 계속 갱신돼도 이 시간마다는 임시 번역 요청
   const DEBOUNCE_MS = 120;        // 인식 결과가 바뀐 뒤 임시 번역을 요청하기까지 대기
   const COMMIT_WAIT_MS = 250;     // 자동 모드에서 두 인식기의 최종 결과를 기다리는 시간
@@ -137,16 +138,18 @@
   let current = null;        // 말하는 중인 턴
   let cont = null;           // 쉬지 않고 이어지는 말: 이미 판단된 언어 (자연스러운 끊김이 오면 해제)
   let listening = false;
-  let ttsUntil = 0;
+  let ttsUntil = 0, ttsPending = 0, recsPaused = false;
   let commitTimer = null, interimTimer = null, interimStart = 0;
-  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [] });
+  const newR = () => ({ rec: null, text: '', fin: false, cur: -1, idx: -1, done: '', carry: '', committed: -1, restarts: [], conf: 0, alts: [], lateUntil: 0 });
   const R = { ko: newR(), zh: newR(), en: newR() };
   const nodes = new Map();
 
   const notice = (m) => { noticeEl.textContent = m || ''; noticeEl.style.display = m ? 'block' : 'none'; };
   const activeLangs = () => (mode === 'auto' ? ['ko', pair] : [mode]);
   const targetOf = (t) => t.to || (t.lang === 'ko' ? 'zh' : 'ko');   // 번역 대상 언어 (이전 저장본은 중국어 기준)
-  const muted = () => speechSynthesis.speaking || Date.now() < ttsUntil;
+  const ttsMode = () => $('#tts').value;                        // '' | ear | spk
+  // 스피커 모드에서만 읽는 소리가 마이크로 들어가므로 인식 결과를 무시. 이어폰 모드는 계속 인식
+  const muted = () => ttsMode() === 'spk' && (speechSynthesis.speaking || Date.now() < ttsUntil);
 
   /* ---------- 저장/불러오기 ---------- */
   function save() {
@@ -311,11 +314,32 @@
 
   /* ---------- 읽어주기 ---------- */
   function speak(t) {
-    if ($('#tts').value !== 'on' || !t.translation) return;
+    const m = ttsMode();
+    if (!m || !t.translation) return;
+    // 스피커 모드: 읽는 동안 인식기를 깨끗이 멈췄다가 다 읽으면 새로 시작 (읽는 소리가 인식에 섞이거나, 인식 도중 결과가 꼬이는 것 방지)
+    if (m === 'spk' && listening && !recsPaused) { if (current) commit(); stopRecs(); recsPaused = true; showHeard(); }
     const u = new SpeechSynthesisUtterance(t.translation);
     u.lang = SPEAK_LANG[targetOf(t)];
-    u.onend = u.onerror = () => { ttsUntil = Date.now() + 700; };
+    ttsPending++;
+    let fired = false;
+    u.onend = u.onerror = () => {
+      if (fired) return; fired = true;
+      ttsPending = Math.max(0, ttsPending - 1);
+      ttsUntil = Date.now() + 700;
+      if (ttsPending === 0 && recsPaused) setTimeout(resumeRecs, 500);
+    };
     speechSynthesis.speak(u);
+  }
+  function resumeRecs() {
+    if (ttsPending > 0 || !recsPaused) return;
+    recsPaused = false;
+    if (listening) startRecs();
+    showHeard();
+  }
+  // 이어폰 모드: 사용자가 말을 시작하면 읽던 번역을 멈춤
+  function bargeIn() {
+    if (ttsMode() !== 'ear' || !speechSynthesis.speaking) return;
+    ttsPending = 0; speechSynthesis.cancel();
   }
 
   /* ---------- 인식 결과 → 턴 ---------- */
@@ -367,7 +391,7 @@
     cont = L;
     current = null;
     t.original = head; t.final = true; syncTurn(t);
-    want(t, { candidates: { [L]: head } }, true);
+    want(t, { candidates: { [L]: head }, fixed: true }, true);
     onRecChange();                                       // 남은 뒷부분으로 새 턴 시작
     return true;
   }
@@ -415,7 +439,7 @@
           if (!current) return;
           const cc = candidates();
           if (Object.values(cc).join('').length < 2) return;
-          want(current, { candidates: cc }, false);
+          want(current, { candidates: cc, fixed: mode !== 'auto' || !!cont }, false);
         }, DEBOUNCE_MS);
       }
     }
@@ -423,11 +447,14 @@
 
   function commit() {
     clearTimeout(commitTimer); commitTimer = null;
+    const fixed = mode !== 'auto' || !!cont;
     cont = null;
     clearTimeout(interimTimer); interimTimer = null;
     const c = candidates();
     const h = hints(c);
     for (const l of activeLangs()) {            // 이미 처리한 결과가 다시 들어오지 않도록 표시
+      // 확정 시점에 아무 결과도 못 냈던 인식기가 같은 소리에 대한 확정 결과를 뒤늦게 보내면 새 말로 착각하지 않도록 잠시 표시
+      R[l].lateUntil = mode === 'auto' && R[l].cur < 0 ? Date.now() + LATE_MS : 0;
       R[l].committed = Math.max(R[l].committed, R[l].cur);
       R[l].done = ''; R[l].carry = ''; R[l].text = ''; R[l].fin = false; R[l].conf = 0; R[l].alts = [];
     }
@@ -435,9 +462,13 @@
     const t = current; current = null;
     if (!t) return;
     if (!Object.keys(c).length) { removeTurn(t); return; }
+    if (!t.original) {                 // 번역 응답이 오기 전에도 말한 내용이 바로 보이도록 임시 원문 표시 (언어 판단이 오면 정정됨)
+      const g = h.best && c[h.best] ? h.best : (c.ko ? 'ko' : Object.keys(c)[0]);
+      t.original = c[g]; if (!t.langKnown) t.lang = g;
+    }
     t.final = true; syncTurn(t);
     // 마지막 임시 번역과 같은 텍스트면 새로 요청하지 않고 그 결과를 확정 (단, 신뢰도가 다른 언어를 가리키면 한 번 재확인)
-    want(t, { candidates: c, ...h.payload }, true, h.best);
+    want(t, { candidates: c, fixed, ...h.payload }, true, h.best);
   }
 
   /* ---------- 음성 인식 ---------- */
@@ -484,12 +515,17 @@
     applyPhrases(rec, lang);
     rec.onresult = (ev) => {
       if (st.rec !== rec) return;
-      if (muted()) { st.committed = Math.max(st.committed, ev.results.length - 1); return; }   // 읽어주는 소리는 무시
+      if (muted()) return;                                  // (스피커 모드) 읽어주는 소리는 무시
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
         if (i <= st.committed) continue;
         const res = ev.results[i];
-        if (i !== st.idx) { st.idx = i; st.done = ''; }      // 새 결과가 시작되면 끊은 위치 초기화
+        if (i !== st.idx) {                                  // 새 결과가 시작되면 끊은 위치 초기화
+          if (res.isFinal && st.lateUntil && Date.now() < st.lateUntil) { st.committed = Math.max(st.committed, i); st.idx = i; continue; }   // 뒤늦게 온 잔여 결과
+          st.idx = i; st.done = '';
+        }
+        st.lateUntil = 0;
         st.cur = i; st.text = joinText(st.carry, stripDone(res[0].transcript, st.done), lang);
+        if (st.text.trim().length >= 2) bargeIn();
         if (res.isFinal) {
           st.fin = true;
           st.conf = res[0].confidence || 0;                       // 확정 결과에만 신뢰도가 있음
@@ -538,7 +574,7 @@
 
   function setListening(on) {
     listening = on;
-    cont = null;
+    cont = null; recsPaused = false;
     $('#mic').classList.toggle('on', on);
     $('#micLabel').textContent = on ? '중지' : '말하기 시작';
     if (on) startRecs();
@@ -579,10 +615,12 @@
   });
   document.querySelectorAll('#modeSeg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   $('#pairSel').addEventListener('change', (e) => setPair(e.target.value));
+  $('#tts').value = localStorage.getItem('tts') || '';
+  $('#tts').addEventListener('change', () => { localStorage.setItem('tts', $('#tts').value); if (!ttsMode()) { speechSynthesis.cancel(); ttsPending = 0; resumeRecs(); } });
   $('#clear').addEventListener('click', () => {
     if (turns.length && !confirm('대화 기록을 모두 지울까요?')) return;
     turns.forEach((t) => t.ctrl?.abort());
-    speechSynthesis.cancel();
+    speechSynthesis.cancel(); ttsPending = 0; resumeRecs();
     current = null; turns = []; save(); renderAll();
   });
 

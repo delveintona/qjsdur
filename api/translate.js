@@ -86,8 +86,14 @@ function buildUserMessage(body, pair) {
   }
   if (ko || other) {
     const lang = ko ? 'ko' : pair;
+    if (body.fixed) {
+      return {
+        msg: `${head}Speaker language is fixed: ${NAME[lang]} (${lang}). Transcript${confOf(lang)}:\n<<<\n${ko || other}\n>>>${altsOf(lang)}`,
+      };
+    }
+    // 자동 감지인데 인식기 하나만 결과를 낸 경우: 다른 쪽 인식기에서 뒤늦게 온 쓰레기 결과일 수 있으므로 언어를 확정하지 않고 판단하게 함
     return {
-      msg: `${head}Speaker language is fixed: ${NAME[lang]} (${lang}). Transcript${confOf(lang)}:\n<<<\n${ko || other}\n>>>${altsOf(lang)}`,
+      msg: `${head}Only the ${lang} recognizer produced text (the other recognizer heard nothing). It may be a stray or phonetic-gibberish result rather than real speech; if it is not coherent ${NAME[lang]} that fits the conversation, output none. Transcript${confOf(lang)}:\n<<<\n${ko || other}\n>>>${altsOf(lang)}`,
     };
   }
   return { empty: true };
