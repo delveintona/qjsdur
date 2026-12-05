@@ -433,11 +433,27 @@
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) notice('이 브라우저는 음성 인식을 지원하지 않습니다. Chrome 또는 Edge를 사용하거나, 아래 입력창으로 사용해 보세요.');
 
+  // 용어집의 이름·전문용어를 인식기에 직접 알려 줌 (브라우저가 지원할 때만: Chrome의 contextual biasing).
+  // 인식 단계에서 해당 단어를 더 잘 알아듣게 되고, 이후 Claude 보정 단계도 그대로 적용됨.
+  const SCRIPT_OF = { ko: /[가-힣]/, zh: /[\u4e00-\u9fff]/, en: /^[A-Za-z0-9][A-Za-z0-9 .'&-]*$/ };
+  function applyPhrases(rec, lang) {
+    if (!('phrases' in rec) || typeof SpeechRecognitionPhrase === 'undefined') return;
+    try {
+      const seen = new Set();
+      for (const tok of ($('#gloss').value || '').split(/[\n/,;·]+/)) {
+        const w = tok.trim();
+        if (w && w.length <= 60 && SCRIPT_OF[lang].test(w)) seen.add(w);
+      }
+      if (seen.size) rec.phrases = [...seen].slice(0, 100).map((w) => new SpeechRecognitionPhrase(w, 5.0));
+    } catch {}
+  }
+
   function startRec(lang) {
     const st = R[lang];
     const rec = new SR();
     st.rec = rec; st.cur = -1; st.idx = -1; st.off = 0; st.committed = -1; st.text = ''; st.fin = false; st.conf = 0; st.alts = [];
     rec.lang = REC_LANG[lang]; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
+    applyPhrases(rec, lang);
     rec.onresult = (ev) => {
       if (st.rec !== rec) return;
       if (muted()) { st.committed = Math.max(st.committed, ev.results.length - 1); return; }   // 읽어주는 소리는 무시
