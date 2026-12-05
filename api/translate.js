@@ -37,10 +37,10 @@ Rules:
 - If nothing intelligible in Korean or ${NAME[p]} was said (noise, gibberish, other languages), output only: none
 OUTPUT FORMAT (strict, nothing else, each item on its own single line):
 line 1: ko or ${p} (the language the speaker actually used), or none
-line 2: the interpretation only (${NAME[p]} if line 1 is ko, Korean if line 1 is ${p}; no quotes, no notes)${
+line 2: the interpretation only, ALWAYS on ONE single line even if it has several sentences (join them with a space; never use line breaks inside it) (${NAME[p]} if line 1 is ko, Korean if line 1 is ${p}; no quotes, no notes)${
   withFix
     ? `
-line 3: the transcript corrected to what the speaker most plausibly said, in the speaker's own language, with fillers removed and recognition errors repaired and light punctuation added. If the transcript needs no change, output exactly: =`
+line 3: the transcript corrected to what the speaker most plausibly said, in the speaker's own language only (never translated), on ONE single line, with fillers removed and recognition errors repaired and light punctuation added. If the transcript needs no change, output exactly: =`
     : ''
 }`;
 

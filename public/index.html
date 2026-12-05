@@ -234,6 +234,30 @@
     return w.payload.text || c[lang] || Object.values(c)[0] || t.original;
   }
 
+  // 줄의 주된 글자 종류 (한글 ko / 한자 zh / 영문 en)
+  function scriptOf(line) {
+    let h = 0, z = 0, l = 0;
+    for (const ch of line) { if (/[가-힣]/.test(ch)) h++; else if (/[\u4e00-\u9fff]/.test(ch)) z++; else if (/[A-Za-z]/.test(ch)) l++; }
+    const m = Math.max(h, z, l);
+    return m === 0 ? '' : m === h ? 'ko' : m === z ? 'zh' : 'en';
+  }
+
+  // 응답 본문(언어 줄 다음)을 번역과 보정 원문으로 나눔. 모델이 번역을 여러 줄로 쓰거나 줄 순서가 바뀌어도 깨지지 않도록
+  // 줄 위치가 아니라 글자 종류로 구분함: 번역은 도착어 글자, 보정 원문은 화자 언어 글자 (한국어↔中文/영어는 글자가 서로 다름)
+  function splitBody(rest, lang, target, expectFix) {
+    const lines = rest.split('\n').map((x) => x.trim()).filter(Boolean);
+    const tr = [], fix = [];
+    lines.forEach((ln, idx) => {
+      if (ln === '=') { fix.push('='); return; }
+      const sc = scriptOf(ln);
+      if (lang === 'en') {                                   // 영어 화자: 번역(한국어)에도 영어 용어가 섞일 수 있어 글자로 구분 불가 → 위치로 판단
+        if (expectFix && idx > 0 && idx === lines.length - 1) fix.push(ln); else tr.push(ln);
+      } else if (sc === lang) fix.push(ln);                  // 화자 언어 글자로 쓰인 줄 = 보정 원문 (번역이 아님)
+      else tr.push(ln);
+    });
+    return { tr: tr.join(target === 'zh' ? '' : ' '), fix: fix.filter((x) => x !== '=').join(' ') || (fix.length ? '=' : '') };
+  }
+
   // 응답 형식: 1행 언어코드 / 2행 번역 / (확정 요청만) 3행 보정된 원문 또는 '='
   function applyPartial(t, w, buf, end) {
     // 임시 번역이 이미 보이는 말풍선의 확정 요청은, 글이 줄었다 늘었다 깜빡이지 않도록 끝까지 받은 뒤 한 번에 교체
@@ -244,8 +268,7 @@
     if (i < 0) { if (!end) return; lang = norm(buf); }
     else {
       lang = norm(buf.slice(0, i));
-      const lines = buf.slice(i + 1).replace(/^\s+/, '').split('\n');
-      tr = lines[0]; fix = lines.slice(1).join(' ').trim();
+      if (lang === 'ko' || lang === w.pair) ({ tr, fix } = splitBody(buf.slice(i + 1), lang, lang === 'ko' ? w.pair : 'ko', w.final && !w.payload.text));
     }
     if (lang === 'none') { t.noise = true; return; }
     if (lang !== 'ko' && lang !== w.pair) return;
