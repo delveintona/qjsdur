@@ -86,7 +86,8 @@
   <div class="seg" role="group" aria-label="인식 모드" id="modeSeg">
     <button data-mode="auto" aria-pressed="true" title="한국어/중국어를 자동으로 판단">자동 감지</button>
     <button data-mode="ko" aria-pressed="false">한국어만</button>
-    <button data-mode="zh" data-other aria-pressed="false">中文만</button>
+    <button data-mode="zh" aria-pressed="false" title="중국어만 인식 → 한국어로 통역">中文만</button>
+    <button data-mode="en" aria-pressed="false" title="영어만 인식 → 한국어로 통역 (영어 전용 인식기)">English만</button>
   </div>
   <div class="grow"></div>
   <label class="sel">번역 읽어주기
@@ -128,8 +129,9 @@
   const list = $('#list'), chat = $('#chat'), noticeEl = $('#notice');
 
   let pair = localStorage.getItem('pair') === 'en' ? 'en' : 'zh';   // 한국어의 상대 언어: zh | en
-  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | (상대 언어 = pair)
-  if (mode !== 'auto' && mode !== 'ko') mode = pair;
+  let mode = localStorage.getItem('mode') || 'auto';       // auto | ko | zh | en
+  if (!['auto', 'ko', 'zh', 'en'].includes(mode)) mode = 'auto';
+  if (mode === 'zh' || mode === 'en') pair = mode;           // 中文만 / English만 고정 모드는 상대 언어도 함께 정함
   let accessCode = localStorage.getItem('accessCode') || '';
   let turns = [];
   let current = null;        // 말하는 중인 턴
@@ -521,8 +523,6 @@
   function applyPairUI() {
     const o = LABEL[pair];
     $('#pairSel').value = pair;
-    const b = document.querySelector('#modeSeg button[data-other]');
-    b.dataset.mode = pair; b.textContent = `${o}만`;
     $('#typed').placeholder = `직접 입력도 가능 (한국어/${o}) · Enter`;
     $('#gloss').placeholder = pair === 'en'
       ? '한 줄에 하나씩 (예: 김민수 / Minsu Kim, 매출 / sales revenue, ABC회사 / ABC Corp)'
@@ -530,7 +530,7 @@
   }
   function setPair(p) {
     pair = p; localStorage.setItem('pair', p);
-    if (mode !== 'auto' && mode !== 'ko') mode = pair;
+    if (mode === 'zh' || mode === 'en') mode = pair;
     applyPairUI();
     if (!turns.length) renderAll();
     setMode(mode);
@@ -538,6 +538,7 @@
 
   function setMode(m) {
     mode = m; localStorage.setItem('mode', m);
+    if ((m === 'zh' || m === 'en') && pair !== m) { pair = m; localStorage.setItem('pair', m); applyPairUI(); if (!turns.length) renderAll(); }
     document.querySelectorAll('#modeSeg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === m)));
     cont = null;
     if (listening) { if (current) commit(); stopRecs(); startRecs(); }
